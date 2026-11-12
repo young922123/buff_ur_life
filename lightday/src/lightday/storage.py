@@ -3,13 +3,21 @@
 import json
 from pathlib import Path
 
-from .brain import Task
+from .models import Task
+from .assets import DEFAULT_PET
+from .theme import DEFAULT_THEME
 
 DEFAULT_SETTINGS = {
-    "pet_type": "cat",
+    "pet": DEFAULT_PET,  # 名字見 assets.PETS
     "pet_name": "麻糬",
     "max_daily": 3,
     "day_minutes": 180,
+    "day_start": 8,
+    "day_end": 22,
+    "remind_on": False,
+    "remind_time": "21:00",
+    "theme": DEFAULT_THEME,
+    "api_key": "",  # 留空 = 用環境變數 ANTHROPIC_API_KEY
 }
 
 
@@ -20,6 +28,8 @@ class Store:
         self.settings = dict(DEFAULT_SETTINGS)
         self.affection = 0
         self.moods = {}  # ISO date -> "good" / "normal" / "tired"
+        self.jar = []  # 好情緒罐罐：[{"day": ISO date, "text": ...}]
+        self.pet_message = {}  # 最近一次 AI 排程時寵物說的話 {"day": ..., "text": ...}
         self.load()
 
     def load(self):
@@ -33,6 +43,8 @@ class Store:
         self.settings.update(data.get("settings", {}))
         self.affection = data.get("affection", 0)
         self.moods = data.get("moods", {})
+        self.jar = data.get("jar", [])
+        self.pet_message = data.get("pet_message", {})
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -41,6 +53,8 @@ class Store:
             "settings": self.settings,
             "affection": self.affection,
             "moods": self.moods,
+            "jar": self.jar,
+            "pet_message": self.pet_message,
         }
         self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 

@@ -1,4 +1,4 @@
 {
     "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
-    "python.analysis.extraPaths": ["${workspaceFolder}\\lightday\\src"]
+    "python.analysis.extraPaths": ["${workspaceFolder}\\i2p\\src"]
 }

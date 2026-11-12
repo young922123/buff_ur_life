@@ -1,93 +1,95 @@
-from datetime import date, timedelta
+"""Tests for the AI planner glue (no network: Claude's reply is faked)."""
 
-from lightday.brain import parse_dump
-from lightday.scheduler import schedule
+import json
+from datetime import date, datetime
 
-# A Thursday
-TODAY = date(2026, 10, 15)
-DUMP = "這週要讀微積分第三章、寫通識報告、買洗髮精、運動三次、週三晚上跟朋友吃飯"
+from lightday.ai import PLAN_SCHEMA, apply_plan, build_request, relevant_tasks
+from lightday.models import Task
+from lightday.scheduler import items_on, subtitle
+from lightday.storage import DEFAULT_SETTINGS
 
-
-def test_parse_brain_dump():
-    tasks = parse_dump(DUMP, TODAY)
-    titles = [t.title for t in tasks]
-    assert titles == [
-        "讀微積分第三章",
-        "寫通識報告",
-        "買洗髮精",
-        "運動 (1/3)",
-        "運動 (2/3)",
-        "運動 (3/3)",
-        "跟朋友吃飯",
-    ]
-    dinner = tasks[-1]
-    assert dinner.kind == "fixed"
-    assert dinner.day == "2026-10-21"  # next Wednesday
-    assert dinner.time == "18:30"
-    assert tasks[2].minutes == 15 and tasks[2].category == "errand"
+TODAY = date(2026, 11, 5)  # a Thursday
 
 
-def test_parse_times_and_deadlines():
-    meet, report = parse_dump("明天下午3點半開會\n週五前交報告", TODAY)
-    assert (meet.kind, meet.day, meet.time) == ("fixed", "2026-10-16", "15:30")
-    assert report.kind == "flex" and report.due == "2026-10-16"
+def test_schema_is_strict():
+    """Structured outputs need every object closed and every property required."""
+    def walk(node):
+        if node.get("type") == "object":
+            assert node["additionalProperties"] is False
+            assert set(node["required"]) == set(node["properties"])
+            for child in node["properties"].values():
+                walk(child)
+        if node.get("type") == "array":
+            walk(node["items"])
+
+    walk(PLAN_SCHEMA)
 
 
-def test_schedule_limits_and_light_day():
-    tasks = parse_dump(DUMP, TODAY)
-    result = schedule(tasks, TODAY, max_per_day=3)
-    flex = [t for t in tasks if t.kind == "flex"]
-    assert all(t.day for t in flex)
-    for day in {t.day for t in flex}:
-        assert sum(t.day == day for t in flex) <= 3
-    # Wednesday has dinner -> light day, only small tasks
-    assert "2026-10-21" in result.light_days
-    assert all(t.minutes <= 15 for t in flex if t.day == "2026-10-21")
-    # Repeated exercise never lands twice on the same day
-    workouts = [t.day for t in flex if t.group]
-    assert len(set(workouts)) == 3
+def test_request_contains_dump_and_preferences():
+    existing = [Task("程設作業", id="abc", due="2026-11-09")]
+    payload = json.loads(build_request(
+        "週日前交離散作業", existing, DEFAULT_SETTINGS, TODAY, datetime(2026, 11, 5, 14, 5),
+        "tired",
+    ))
+    assert payload["brain_dump"] == "週日前交離散作業"
+    assert payload["now"] == "14:30"  # rounded up to the next half hour
+    assert payload["mood"] == "tired"
+    assert payload["horizon_end"] == "2026-11-19"
+    assert payload["existing_tasks"][0]["id"] == "abc"
 
 
-def test_tired_mood_reduces_today():
-    tasks = parse_dump("買牙膏、買衛生紙、繳電費、寄包裹", TODAY)
-    schedule(tasks, TODAY, max_per_day=3, mood="tired")
-    assert sum(t.day == TODAY.isoformat() for t in tasks) == 2
+def test_relevant_tasks_skips_old_and_far_items():
+    weekly = Task("離散數學", kind="fixed", day="2026-09-07", time="10:00", weekly=True)
+    old_exam = Task("期中考", kind="fixed", day="2026-10-01", time="09:00")
+    old_done = Task("舊作業", done=True, day="2026-10-01")
+    pending = Task("讀英文", day="2026-10-01")  # overdue -> must be rescheduled
+    kept = relevant_tasks([weekly, old_exam, old_done, pending], TODAY)
+    assert kept == [weekly, pending]
 
 
-def test_fixed_conflict_warning():
-    tasks = parse_dump("週五晚上7點聚餐、週五晚上7:30上課", TODAY)
-    result = schedule(tasks, TODAY)
-    assert any("重疊" in w for w in result.warnings)
+def test_apply_plan_creates_and_schedules():
+    old = Task("程設作業", id="abc")
+    pinned = Task("看牙醫準備", id="pin", day="2026-11-06", time="09:00", pinned=True)
+    reply = {
+        "new_tasks": [
+            {"title": "離散數學作業", "kind": "flex", "minutes": 120, "priority": "high",
+             "note": "重要！週日23:59截止", "day": "2026-11-06", "time": "14:00",
+             "due": "2026-11-08", "due_time": "23:59", "weekly": False},
+            {"title": "上機考", "kind": "fixed", "minutes": 120, "priority": "high",
+             "note": "", "day": "2026-11-03", "time": "10:00", "due": None,
+             "due_time": None, "weekly": True},
+            {"title": "整理書桌", "kind": "flex", "minutes": 30, "priority": "weird",
+             "note": "較不緊急", "day": "2027-01-01", "time": "25:00", "due": None,
+             "due_time": None, "weekly": True},
+        ],
+        "schedule": [
+            {"id": "abc", "day": "2026-11-07", "time": "10:30"},
+            {"id": "pin", "day": "2026-11-10", "time": "10:00"},
+            {"id": "missing", "day": "2026-11-07", "time": "10:30"},
+        ],
+        "warnings": ["整理書桌這兩週排不下"],
+        "pet_message": "加油喵！",
+    }
+    tasks = [old, pinned]
+    plan = apply_plan(reply, tasks, TODAY)
+
+    assert (old.day, old.time) == ("2026-11-07", "10:30")
+    assert (pinned.day, pinned.time) == ("2026-11-06", "09:00")  # pinned: AI can't move it
+
+    hw, exam, desk = plan.new_tasks
+    assert (hw.priority, hw.due, hw.due_time, hw.day) == ("high", "2026-11-08", "23:59", "2026-11-06")
+    assert exam.kind == "fixed" and exam.weekly
+    # Out-of-range day and a bogus time are dropped; flex can't be weekly
+    assert (desk.day, desk.time, desk.priority, desk.weekly) == (None, None, "normal", False)
+    assert plan.unscheduled == [desk]
+    assert plan.pet_message == "加油喵！"
+
+    # The weekly exam shows up every Tuesday
+    assert exam in items_on(tasks + plan.new_tasks, date(2026, 11, 10))
 
 
-def test_unfinished_tasks_roll_over():
-    tasks = parse_dump("讀英文", TODAY)
-    tasks[0].day = "2026-10-10"  # left over from last week
-    schedule(tasks, TODAY)
-    assert tasks[0].day >= TODAY.isoformat()
-
-
-def test_weekly_class_with_time_range():
-    (cls,) = parse_dump("每週一10點到12點離散數學", TODAY)
-    assert (cls.kind, cls.weekly, cls.title) == ("fixed", True, "離散數學")
-    assert (cls.day, cls.time, cls.minutes) == ("2026-10-12", "10:00", 120)
-    (phys,) = parse_dump("每週二8:00-10:00普通物理", TODAY)
-    assert (phys.time, phys.minutes, phys.title) == ("08:00", 120, "普通物理")
-
-
-def test_explicit_date():
-    (t,) = parse_dump("10/16 14:00 看牙醫", TODAY)
-    assert (t.kind, t.day, t.time) == ("fixed", "2026-10-16", "14:00")
-
-
-def test_flex_tasks_get_time_slots_around_classes():
-    from lightday.scheduler import items_on, to_min
-
-    tasks = parse_dump("每週四9點到12點微積分、讀英文、寫報告、買牙膏", TODAY)
-    schedule(tasks, TODAY, now=8 * 60)
-    assert all(t.time for t in tasks)
-    for offset in range(7):
-        day = items_on(tasks, TODAY + timedelta(days=offset))
-        spans = sorted((to_min(t.time), to_min(t.time) + t.minutes) for t in day)
-        for (s1, e1), (s2, e2) in zip(spans, spans[1:]):
-            assert e1 <= s2  # nothing overlaps the class or each other
+def test_subtitle():
+    t = Task("程設作業", due="2026-11-06", due_time="23:59")
+    assert subtitle(t, TODAY) == "明日23:59截止"
+    t.note, t.time = "普通，下週一截止", "14:00"
+    assert subtitle(t, TODAY) == "14:00 · 普通，下週一截止"

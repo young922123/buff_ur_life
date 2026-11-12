@@ -11,7 +11,7 @@ author_email = "12345young03281@gmail.com"
 
 [tool.briefcase.app.lightday]
 formal_name = "LightDay"
-description = "輕日常 - brain dump scheduler with a pet"
+description = "輕日常 - AI (Claude) brain-dump scheduler with a pet"
 long_description = """More details about the app should go here.
 """
 sources = [
@@ -22,6 +22,7 @@ test_sources = [
 ]
 
 requires = [
+    "anthropic",
 ]
 test_requires = [
     "pytest",

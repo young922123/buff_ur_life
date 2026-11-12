@@ -1,0 +1,436 @@
+"""畫在 toga.Canvas 上的圓角元件（Toga 原生元件沒有圓角），每個平台長得一樣。"""
+
+import math
+
+import toga
+from toga.constants import Baseline
+from toga.fonts import BOLD, SYSTEM
+from toga.style.pack import Pack
+
+from . import assets
+from . import theme as themes
+
+OUTLINE = "#1A1A1A"
+
+
+def font(size, bold=False):
+    return toga.Font(SYSTEM, size, weight=BOLD) if bold else toga.Font(SYSTEM, size)
+
+
+class Painter:
+    """Small helpers over the Canvas drawing API."""
+
+    def __init__(self, canvas):
+        self.c = canvas
+
+    def clear(self):
+        self.c.root_state.drawing_actions.clear()
+
+    def rect(self, x, y, w, h, color, radius=0):
+        with self.c.fill(color=color):
+            if radius:
+                self.c.round_rect(x, y, w, h, min(radius, w / 2, h / 2))
+            else:
+                self.c.rect(x, y, w, h)
+
+    def outline(self, x, y, w, h, color, radius=0, width=1.0):
+        with self.c.stroke(color=color, line_width=width):
+            self.c.round_rect(x, y, w, h, min(radius, w / 2, h / 2))
+
+    def circle(self, cx, cy, r, color, stroke=None, width=2.0):
+        with self.c.fill(color=color):
+            self.c.arc(cx, cy, r)
+        if stroke:
+            with self.c.stroke(color=stroke, line_width=width):
+                self.c.arc(cx, cy, r)
+
+    def ellipse(self, cx, cy, rx, ry, color, stroke=None, width=2.0, rotation=0.0):
+        with self.c.fill(color=color):
+            self.c.ellipse(cx, cy, rx, ry, rotation)
+        if stroke:
+            with self.c.stroke(color=stroke, line_width=width):
+                self.c.ellipse(cx, cy, rx, ry, rotation)
+
+    def polygon(self, points, color, stroke=None, width=2.0):
+        def path():
+            self.c.move_to(*points[0])
+            for pt in points[1:]:
+                self.c.line_to(*pt)
+            self.c.line_to(*points[0])
+
+        with self.c.fill(color=color):
+            path()
+        if stroke:
+            with self.c.stroke(color=stroke, line_width=width):
+                path()
+
+    def line(self, x1, y1, x2, y2, color, width=1.0):
+        with self.c.stroke(color=color, line_width=width):
+            self.c.move_to(x1, y1)
+            self.c.line_to(x2, y2)
+
+    def polyline(self, points, color, width=1.5):
+        with self.c.stroke(color=color, line_width=width):
+            self.c.move_to(*points[0])
+            for pt in points[1:]:
+                self.c.line_to(*pt)
+
+    def arc(self, cx, cy, r, start, end, color, width=1.5):
+        with self.c.stroke(color=color, line_width=width):
+            self.c.arc(cx, cy, r, start, end)
+
+    def curve(self, start, c1, c2, end, color, width=2.0):
+        with self.c.stroke(color=color, line_width=width):
+            self.c.move_to(*start)
+            self.c.bezier_curve_to(*c1, *c2, *end)
+
+    def width(self, text, fnt):
+        return self.c.measure_text(text, fnt)[0]
+
+    def text(self, s, x, y, color, fnt, center=False, right=False, baseline=Baseline.MIDDLE):
+        if center:
+            x -= self.width(s, fnt) / 2
+        elif right:
+            x -= self.width(s, fnt)
+        with self.c.state(fill_style=color):
+            self.c.fill_text(s, x, y, font=fnt, baseline=baseline)
+
+    def fit(self, s, width, fnt):
+        """Cut `s` with an ellipsis so it fits in `width`."""
+        if self.width(s, fnt) <= width:
+            return s
+        while s and self.width(s + "…", fnt) > width:
+            s = s[:-1]
+        return s + "…" if s else ""
+
+    def wrap(self, s, width, fnt, max_lines):
+        """Break `s` into lines character by character (works for 中文); keeps \\n."""
+        lines = []
+        for para in s.split("\n"):
+            current = ""
+            for ch in para:
+                if current and self.width(current + ch, fnt) > width:
+                    lines.append(current)
+                    current = ch
+                else:
+                    current += ch
+            lines.append(current)
+        if len(lines) > max_lines > 0:
+            lines = lines[:max_lines]
+            lines[-1] = self.fit(lines[-1] + "…", width, fnt)
+        return lines
+
+    def check(self, cx, cy, r, color):
+        self.polyline(
+            [(cx - r * 0.45, cy), (cx - r * 0.1, cy + r * 0.38), (cx + r * 0.5, cy - r * 0.35)],
+            color, width=max(r * 0.22, 1.6),
+        )
+
+
+class Drawn:
+    """A Canvas that repaints itself whenever it is resized."""
+
+    def __init__(self, t, height=None, width=None, on_press=None, **style):
+        self.t = t
+        self.on_press = on_press
+        if height:
+            style["height"] = height
+        if width:
+            style["width"] = width
+        self.canvas = toga.Canvas(
+            style=Pack(**style), on_resize=self._resize, on_press=self._press
+        )
+        self.p = Painter(self.canvas)
+        self.size = (0, 0)
+
+    def _resize(self, widget, width, height, **kwargs):
+        self.size = (width, height)
+        self.redraw()
+
+    def _press(self, widget, x, y, **kwargs):
+        self.press(x, y)
+
+    def press(self, x, y):
+        if self.on_press:
+            self.on_press(self)
+
+    def redraw(self):
+        w, h = self.size
+        self.p.clear()
+        if w > 0 and h > 0:
+            self.p.rect(0, 0, w, h, self.t["bg"])
+            self.paint(self.p, w, h)
+        self.canvas.redraw()
+
+    def paint(self, p, w, h):
+        raise NotImplementedError
+
+
+class Pill(Drawn):
+    """圓角膠囊：日期列、頁面標題、按鈕。"""
+
+    def __init__(self, t, text, height=52, size=17, bold=True, bg=None, fg=None,
+                 border=None, align="center", width=None, on_press=None):
+        super().__init__(t, height=height, width=width, on_press=on_press)
+        self.text, self.font, self.align = text, font(size, bold), align
+        self.bg, self.fg = bg or t["pill"], fg or t["pill_text"]
+        self.border = border if border is not None else t["pill_border"]
+
+    def set_text(self, text):
+        self.text = text
+        self.redraw()
+
+    def paint(self, p, w, h):
+        p.rect(1, 1, w - 2, h - 2, self.bg, h / 2)
+        if self.border:
+            p.outline(1, 1, w - 2, h - 2, self.border, h / 2)
+        if self.align == "center":
+            p.text(p.fit(self.text, w - 24, self.font), w / 2, h / 2, self.fg, self.font,
+                   center=True)
+        else:
+            p.text(p.fit(self.text, w - 24, self.font), 22, h / 2, self.fg, self.font)
+
+
+class ArrowHeader(Pill):
+    """◀  November 2026  ▶"""
+
+    def __init__(self, t, text, on_prev, on_next):
+        dark = t.get("dark")
+        super().__init__(t, text, height=52, size=17, bg=t["card"] if dark else "#EBEBEB",
+                         fg=t["title"] if dark else "#8A8178")
+        self.on_prev, self.on_next = on_prev, on_next
+
+    def paint(self, p, w, h):
+        p.rect(1, 1, w - 2, h - 2, self.bg, 12)
+        p.text(self.text, w / 2, h / 2, self.fg, self.font, center=True)
+        arrow = "#C5CDD8"
+        p.polygon([(22, h / 2), (40, h / 2 - 10), (40, h / 2 + 10)], arrow)
+        p.polygon([(w - 22, h / 2), (w - 40, h / 2 - 10), (w - 40, h / 2 + 10)], arrow)
+
+    def press(self, x, y):
+        if x < self.size[0] / 3:
+            self.on_prev()
+        elif x > self.size[0] * 2 / 3:
+            self.on_next()
+
+
+class Heading(Drawn):
+    """——— 今日任務 ———"""
+
+    def __init__(self, t, text):
+        super().__init__(t, height=44)
+        self.text = text
+
+    def paint(self, p, w, h):
+        f = font(18, bold=True)
+        tw = p.width(self.text, f)
+        p.text(self.text, w / 2, h / 2, self.t["heading"], f, center=True)
+        p.line(0, h / 2, w / 2 - tw / 2 - 28, h / 2, self.t["line"])
+        p.line(w / 2 + tw / 2 + 28, h / 2, w, h / 2, self.t["line"])
+
+
+class TaskCard(Drawn):
+    """今日任務 / AI 整理結果的卡片：圓點 + 標題 + 副標 + 右邊打勾圈或編輯鈕。"""
+
+    def __init__(self, t, task, sub, on_check=None, on_open=None, mode="check"):
+        super().__init__(t, height=78)
+        self.task, self.sub, self.mode = task, sub, mode
+        self.on_check, self.on_open = on_check, on_open
+
+    def paint(self, p, w, h):
+        t, task = self.t, self.task
+        p.rect(1, 4, w - 2, h - 8, t["card"], 28)
+        if t["card_border"]:
+            p.outline(1, 4, w - 2, h - 8, t["card_border"], 28)
+        p.circle(34, h / 2, 8, themes.dot(t, task))
+
+        room = w - 58 - 64
+        title_font, sub_font = font(14), font(10)
+        title = p.fit(task.title, room, title_font)
+        color = t["sub"] if task.done else t["title"]
+        p.text(title, 58, h / 2 - 11, color, title_font)
+        if task.done:
+            p.line(58, h / 2 - 10, 58 + p.width(title, title_font), h / 2 - 10, color, 1.2)
+        if self.sub:
+            p.text(p.fit(self.sub, room, sub_font), 58, h / 2 + 13, t["sub"], sub_font)
+
+        cx, cy = w - 40, h / 2
+        if self.mode == "check":
+            if task.done:
+                p.circle(cx, cy, 11, t["accent"])
+                p.check(cx, cy, 11, t["accent_text"])
+            else:
+                p.circle(cx, cy, 10, t["check"])
+        elif (icon := assets.image("icons/edit.png")) is not None:
+            draw_fitted(p, icon, cx - 15, cy - 15, 30, 30)
+        else:  # 編輯鈕 glyph until icons/edit.png is added
+            ink = t["sub"]
+            p.polyline([(cx + 2, cy - 11), (cx - 12, cy - 11), (cx - 12, cy + 11),
+                        (cx + 10, cy + 11), (cx + 10, cy - 1)], ink, 1.4)
+            p.polyline([(cx - 4, cy + 4), (cx - 3, cy - 1), (cx + 8, cy - 12),
+                        (cx + 12, cy - 8), (cx + 1, cy + 3), (cx - 4, cy + 4)], ink, 1.4)
+
+    def press(self, x, y):
+        if x > self.size[0] - 76 and self.on_check:
+            self.on_check(self.task)
+        elif self.on_open:
+            self.on_open(self.task)
+
+
+class Segmented(Drawn):
+    """兩個選項的切換鈕：週計劃 / 月計劃、好情緒罐罐 / 壞情緒廢紙簍。"""
+
+    def __init__(self, t, options, index, on_change, colors=None):
+        super().__init__(t, height=48)
+        self.options, self.index, self.on_change = options, index, on_change
+        self.colors = colors or (t["seg_bg"], t["seg_on"], t["seg_text"], t["seg_on_text"])
+
+    def paint(self, p, w, h):
+        bg, on, text, on_text = self.colors
+        p.rect(0, 0, w, h, bg, 12)
+        half = w / len(self.options)
+        p.rect(self.index * half + 2, 2, half - 4, h - 4, on, 10)
+        f = font(15)
+        for i, label in enumerate(self.options):
+            p.text(label, (i + 0.5) * half, h / 2, on_text if i == self.index else text, f,
+                   center=True)
+
+    def press(self, x, y):
+        index = min(int(x // (self.size[0] / len(self.options))), len(self.options) - 1)
+        if index != self.index:
+            self.index = index
+            self.redraw()
+            self.on_change(index)
+
+
+class RoundButton(Drawn):
+    """圓形按鈕：語音輸入的麥克風、新增的加號。"""
+
+    def __init__(self, t, icon, diameter, color, on_press):
+        super().__init__(t, height=diameter, width=diameter, on_press=on_press)
+        self.icon, self.color = icon, color
+
+    def paint(self, p, w, h):
+        r = min(w, h) / 2 - 1
+        cx, cy = w / 2, h / 2
+        p.circle(cx, cy, r, self.color)
+        ink = self.t["accent_text"]
+        if self.icon == "plus":
+            s = r * 0.38
+            p.line(cx - s, cy, cx + s, cy, ink, 1.5)
+            p.line(cx, cy - s, cx, cy + s, ink, 1.5)
+        elif (icon := assets.image("icons/mic.png")) is not None:
+            draw_fitted(p, icon, cx - r * 0.45, cy - r * 0.45, r * 0.9, r * 0.9)
+        else:  # mic (simple glyph until icons/mic.png is added)
+            s = r / 48
+            p.outline(cx - 9 * s, cy - 26 * s, 18 * s, 32 * s, ink, 9 * s, 1.6)
+            p.arc(cx, cy - 4 * s, 17 * s, 0, math.pi, ink, 1.6)
+            p.line(cx, cy + 13 * s, cx, cy + 24 * s, ink, 1.6)
+            p.line(cx - 13 * s, cy + 24 * s, cx + 13 * s, cy + 24 * s, ink, 1.6)
+
+
+def draw_fitted(p, img, x, y, w, h):
+    """Draw `img` inside the box (x, y, w, h), keeping its aspect ratio, centered."""
+    iw, ih = img.size
+    scale = min(w / iw, h / ih)
+    dw, dh = iw * scale, ih * scale
+    p.c.draw_image(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh)
+
+
+def draw_missing(p, x, y, w, h, name, color):
+    """Placeholder when an original picture hasn't been added to resources/ yet."""
+    with p.c.stroke(color=color, line_width=1, line_dash=[4, 3]):
+        p.c.round_rect(x, y, w, h, 8)
+    f = font(8)
+    for i, line in enumerate(p.wrap("缺少圖片\n" + name, w - 6, f, 4)):
+        p.text(line, x + w / 2, y + 12 + i * 12, color, f, center=True)
+
+
+# ---------------------------------------------------------------- 底部導覽列
+
+class NavBar(Drawn):
+    """底部的 主頁 / 行程 / 新增 / 情緒 / 設定（圖示用設計稿的原圖）。"""
+
+    LABELS = ["主頁", "行程", "新增", "情緒", "設定"]
+
+    def __init__(self, t, current, on_select):
+        super().__init__(t, height=86)
+        self.current, self.on_select = current, on_select
+
+    def select(self, index):
+        self.current = index
+        self.redraw()
+
+    def paint(self, p, w, h):
+        t = self.t
+        p.rect(1, 4, w - 2, h - 8, t["nav"], (h - 8) / 2)
+        if t["nav_border"]:
+            p.outline(1, 4, w - 2, h - 8, t["nav_border"], (h - 8) / 2)
+        slot = (w - 30) / 5
+        size = min(46, slot - 8)
+        top = 9
+        for i, label in enumerate(self.LABELS):
+            cx = 15 + slot * (i + 0.5)
+            name = assets.NAV_ICONS[i]
+            if name is None:  # 中間的「＋」
+                r = size * 0.48
+                p.circle(cx, top + size / 2, r, t["accent"])
+                p.line(cx - r * 0.4, top + size / 2, cx + r * 0.4, top + size / 2,
+                       t["accent_text"], 1.5)
+                p.line(cx, top + size / 2 - r * 0.4, cx, top + size / 2 + r * 0.4,
+                       t["accent_text"], 1.5)
+            elif (img := assets.image(name)) is not None:
+                draw_fitted(p, img, cx - size / 2, top, size, size)
+            else:
+                draw_missing(p, cx - size / 2, top, size, size, name.split("/")[-1], t["sub"])
+            selected = i == self.current
+            p.text(label, cx, h - 17, t["nav_text"], font(10, bold=selected), center=True)
+            if selected:
+                tw = p.width(label, font(10, bold=True))
+                p.line(cx - tw / 2, h - 9, cx + tw / 2, h - 9, t["nav_text"], 1.5)
+
+    def press(self, x, y):
+        index = int((x - 15) // ((self.size[0] - 30) / 5))
+        if 0 <= index < 5:
+            self.on_select(index)
+
+
+# ---------------------------------------------------------------- 寵物
+
+class PetView(Drawn):
+    """主頁的寵物插畫（設計稿原圖）+ 想法泡泡。點寵物可以摸摸。"""
+
+    def __init__(self, t, pet_name, message, on_pat):
+        super().__init__(t, height=280)
+        self.pet_name, self.message, self.on_pat = pet_name, message, on_pat
+        self.state = "normal"  # normal / happy
+
+    def show(self, message, state=None):
+        self.message = message
+        if state:
+            self.state = state
+        self.redraw()
+
+    def paint(self, p, w, h):
+        r = min(w * 0.21, 98)
+        bx, by = w - r - 6, h * 0.46
+        box_w = bx - r * 0.75  # 寵物可以用到泡泡左邊為止
+        name, img = assets.pet_image(self.pet_name, self.state, self.t.get("dark"))
+        if img is not None:
+            draw_fitted(p, img, 0, 4, box_w, h - 8)
+        else:
+            draw_missing(p, box_w * 0.15, 20, box_w * 0.7, h - 40, name, self.t["sub"])
+
+        # 想法泡泡
+        p.circle(bx - r * 0.98, by - r * 1.0, r * 0.09, "#FFFFFF", OUTLINE, 3)
+        p.circle(bx - r * 0.62, by - r * 0.93, r * 0.17, "#FFFFFF", OUTLINE, 3.5)
+        p.circle(bx, by, r, "#FFFFFF", OUTLINE, 4)
+        f = font(11)
+        lines = p.wrap(self.message, r * 1.45, f, 5)
+        line_h = 19
+        top = by - (len(lines) - 1) * line_h / 2
+        for i, line in enumerate(lines):
+            p.text(line, bx, top + i * line_h, "#111111", f, center=True)
+
+    def press(self, x, y):
+        self.on_pat()
