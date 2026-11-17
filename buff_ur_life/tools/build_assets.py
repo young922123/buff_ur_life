@@ -1,4 +1,4 @@
-"""從設計稿 PDF 產生 App 用的圖片（src/lightday/resources/）。
+"""從設計稿 PDF 產生 App 用的圖片（src/buff_ur_life/resources/）。
 
     pip install pymupdf pillow numpy
     python tools/build_assets.py 期末專案.pdf
@@ -15,7 +15,7 @@ import numpy as np
 import pymupdf
 from PIL import Image
 
-OUT = Path(__file__).resolve().parent.parent / "src" / "lightday" / "resources"
+OUT = Path(__file__).resolve().parent.parent / "src" / "buff_ur_life" / "resources"
 
 
 def embedded(doc, page_no, rect_x0):

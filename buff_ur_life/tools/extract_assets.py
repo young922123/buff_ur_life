@@ -4,7 +4,7 @@
     python tools/extract_assets.py 期末專案.pdf out/
 
 會輸出 out/p<頁>_<編號>.png，以及 out/index.txt（每張圖在第幾頁、位置、大小），
-再把要用的圖改名放進 src/lightday/resources/（檔名見 src/lightday/assets.py）。
+再把要用的圖改名放進 src/buff_ur_life/resources/（檔名見 src/buff_ur_life/assets.py）。
 """
 
 import sys

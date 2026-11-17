@@ -3,10 +3,10 @@
 import json
 from datetime import date, datetime
 
-from lightday.ai import PLAN_SCHEMA, apply_plan, build_request, relevant_tasks
-from lightday.models import Task
-from lightday.scheduler import items_on, subtitle
-from lightday.storage import DEFAULT_SETTINGS
+from buff_ur_life.ai import PLAN_SCHEMA, apply_plan, build_request, relevant_tasks
+from buff_ur_life.models import Task
+from buff_ur_life.scheduler import items_on, subtitle
+from buff_ur_life.storage import DEFAULT_SETTINGS
 
 TODAY = date(2026, 11, 5)  # a Thursday
 

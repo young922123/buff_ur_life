@@ -1,5 +1,5 @@
 """
-輕日常 LightDay — 把腦袋裡的事丟給 AI（Claude）整理、排程，還有一隻陪你的寵物。
+輕日常 buff_ur_life — 把腦袋裡的事丟給 AI（Claude）整理、排程，還有一隻陪你的寵物。
 """
 
 import asyncio
@@ -68,10 +68,10 @@ def valid_time(text):
     raise ValueError(f"時間「{text}」看不懂，請用 14:30 這種格式")
 
 
-class LightDay(toga.App):
+class BuffUrLife(toga.App):
     def startup(self):
-        # LIGHTDAY_DATA lets you try the app with a separate data file
-        self.store = Store(os.environ.get("LIGHTDAY_DATA") or self.paths.data / "lightday.json")
+        # BUFF_UR_LIFE_DATA lets you try the app with a separate data file
+        self.store = Store(os.environ.get("BUFF_UR_LIFE_DATA") or self.paths.data / "buff_ur_life.json")
         self.page = HOME
         self.schedule_tab = 0  # 0 = 週計劃, 1 = 月計劃
         self.mood_tab = 0  # 0 = 好情緒罐罐, 1 = 壞情緒廢紙簍
@@ -239,7 +239,11 @@ class LightDay(toga.App):
                             f"～你超棒！",
                 }
         self.store.save()
+        # refresh() rebuilds the page, which makes the ScrollContainer jump back to the top;
+        # keep the user where they were so the circle they just tapped stays in view.
+        position = self.scroll.vertical_position
         self.refresh()
+        self.scroll.vertical_position = min(position, self.scroll.max_vertical_position)
 
     # ------------------------------------------------------------ 行程
 
@@ -549,18 +553,17 @@ class LightDay(toga.App):
     def build_mood(self):
         t = self.t
         page = self.page_box()
-        seg = Segmented(t, ["好情緒罐罐", "壞情緒廢紙簍"], self.mood_tab, self.on_mood_tab,
-                        colors=(t["mood_bg"], t["mood_on"], t["seg_text"], t["seg_on_text"]))
+        seg = Segmented(t, ["好情緒罐罐", "壞情緒廢紙簍"], self.mood_tab, self.on_mood_tab)
         self.mood_prompt = self.label("", 17, bold=True, margin=(10, 0, 0, 4))
         self.mood_input = toga.MultilineTextInput(placeholder="輸入內容…",
                                                   style=self.input_style(height=200))
-        self.mood_button = Pill(t, "", height=48, size=14, width=200, bg=t["mood_on"],
+        self.mood_button = Pill(t, "", height=48, size=14, width=200, bg=t["accent"],
                                 fg=t["accent_text"],
                                 on_press=lambda w: asyncio.ensure_future(self.on_mood_submit()))
         self.mood_reply = self.label("", 12, color=t["sub"], align=CENTER)
         self.mood_body = self.column(gap=8)
         page.add(seg.canvas, self.mood_prompt, self.mood_input,
-                 self.mic_block(self.mood_input, t["mood_on"]),
+                 self.mic_block(self.mood_input, t["accent"]),
                  self.centered(self.mood_button.canvas), self.mood_reply, self.mood_body)
         return page
 
@@ -585,7 +588,7 @@ class LightDay(toga.App):
                                       align=CENTER, margin_top=6))
         if jar:
             self.mood_body.add(self.centered(Pill(
-                self.t, "抽一顆回憶 ✨", height=44, size=13, width=180, bg=self.t["mood_bg"],
+                self.t, "抽一顆回憶 ✨", height=44, size=13, width=180, bg=self.t["seg_bg"],
                 fg=self.t["seg_text"],
                 on_press=lambda w: asyncio.ensure_future(self.draw_memory())).canvas))
         for item in reversed(jar[-5:]):
@@ -768,4 +771,4 @@ class LightDay(toga.App):
 
 
 def main():
-    return LightDay()
+    return BuffUrLife()

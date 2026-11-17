@@ -12,6 +12,12 @@ MONTHS_CN = ["一月", "二月", "三月", "四月", "五月", "六月",
              "七月", "八月", "九月", "十月", "十一月", "十二月"]
 
 
+def darken(color, amount=0.15):
+    """'#RRGGBB' -> the same colour, `amount` closer to black."""
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(c * (1 - amount)):02X}" for c in (r, g, b))
+
+
 def chip_color(t, task):
     """固定行程的小標籤：重要的用暖色，其他用主題色。"""
     return t["mood_bg"] if task.priority == "high" else t["pill"]
@@ -140,14 +146,25 @@ class DayBlock(Drawn):
         y = self.HEAD
         for task in self.flex:
             bx, bw, bh = 6, w - 12, self.ROW - 8
-            p.rect(bx, y, bw, bh, "#FFFFFF" if not t.get("dark") else t["card"])
-            p.outline(bx, y, bw, bh, "#CFCFCF" if not t.get("dark") else t["card"], 0)
-            p.rect(bx, y, 10, bh, themes.dot(t, task))
-            color = t["sub"] if task.done else (t["title"] if t.get("dark") else "#111111")
+            fill = "#FFFFFF" if not t.get("dark") else t["card"]
+            edge = "#CFCFCF" if not t.get("dark") else t["card"]
+            strip = themes.dot(t, task)
+            if task.done:  # finished rows turn a shade darker
+                fill, edge, strip = darken(fill), darken(edge), darken(strip, 0.25)
+            p.rect(bx, y, bw, bh, fill)
+            p.outline(bx, y, bw, bh, edge, 0)
+            p.rect(bx, y, 10, bh, strip)
+            ink = t["title"] if t.get("dark") else "#111111"
+            color = t["sub"] if task.done else ink
             right = f"{task.time} · {task.minutes}分" if task.time else f"{task.minutes}分"
             rf = font(9)
             rw = p.width(right, rf)
-            p.text(p.fit(task.title, bw - rw - 70, font(12)), bx + 26, y + bh / 2, color, font(12))
+            tf = font(12)
+            title = p.fit(task.title, bw - rw - 70, tf)
+            p.text(title, bx + 26, y + bh / 2, color, tf)
+            if task.done:  # dark strike-through bar over the dimmed title
+                p.line(bx + 26, y + bh / 2 + 1, bx + 26 + p.width(title, tf), y + bh / 2 + 1,
+                       ink, 1.5)
             p.text(right, bx + bw - 34 - rw, y + bh / 2, t["sub"], rf)
             if task.done:
                 p.circle(bx + bw - 16, y + bh / 2, 8, t["accent"])

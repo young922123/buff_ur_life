@@ -1,4 +1,4 @@
-from lightday.app import main
+from buff_ur_life.app import main
 
 if __name__ == "__main__":
     main().main_loop()
