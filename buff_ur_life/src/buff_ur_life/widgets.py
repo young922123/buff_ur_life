@@ -1,5 +1,6 @@
 """畫在 toga.Canvas 上的圓角元件（Toga 原生元件沒有圓角），每個平台長得一樣。"""
 
+import asyncio
 import math
 
 import toga
@@ -127,8 +128,18 @@ class Painter:
         )
 
 
+SWIPE_MIN = 70  # px a press has to travel sideways to count as a swipe
+
+
 class Drawn:
-    """A Canvas that repaints itself whenever it is resized."""
+    """A Canvas that repaints itself whenever it is resized.
+
+    A tap calls press(x, y) when the finger / mouse is released. Dragging sideways
+    instead is a swipe and goes to Drawn.on_swipe(step): step = +1 for the next page
+    (swipe left), -1 for the previous one (swipe right). The app sets on_swipe.
+    """
+
+    on_swipe = None
 
     def __init__(self, t, height=None, width=None, on_press=None, **style):
         self.t = t
@@ -138,17 +149,30 @@ class Drawn:
         if width:
             style["width"] = width
         self.canvas = toga.Canvas(
-            style=Pack(**style), on_resize=self._resize, on_press=self._press
+            style=Pack(**style), on_resize=self._resize, on_press=self._press,
+            on_release=self._release,
         )
         self.p = Painter(self.canvas)
         self.size = (0, 0)
+        self._down = None
 
     def _resize(self, widget, width, height, **kwargs):
         self.size = (width, height)
         self.redraw()
 
     def _press(self, widget, x, y, **kwargs):
-        self.press(x, y)
+        self._down = (x, y)
+
+    def _release(self, widget, x, y, **kwargs):
+        if self._down is None:
+            return
+        (x0, y0), self._down = self._down, None
+        dx, dy = x - x0, y - y0
+        if abs(dx) >= SWIPE_MIN and abs(dx) > 1.5 * abs(dy):
+            if Drawn.on_swipe:
+                Drawn.on_swipe(1 if dx < 0 else -1)
+        elif abs(dx) < SWIPE_MIN and abs(dy) < SWIPE_MIN:
+            self.press(x0, y0)
 
     def press(self, x, y):
         if self.on_press:
@@ -396,6 +420,60 @@ class NavBar(Drawn):
 
 
 # ---------------------------------------------------------------- 寵物
+
+class DesktopPet(Drawn):
+    """像「桌面寵物」一樣待在左下角（導覽列正上方）的小貓。
+
+    平常面向右、停在跑步動畫的第一格不動；換頁（左右滑或點導覽列）時原地跑一輪，
+    往下一頁朝右跑、往上一頁朝左跑，跑完再轉回右邊。動畫格來自 resources/pets/run/。
+    """
+
+    FRAME_TIME = 0.14  # s per frame (the GIF itself is 0.09 s, this is slower on purpose)
+    CYCLES = 1  # how many times the 6-frame run plays per page change
+
+    def __init__(self, t, size=120):
+        super().__init__(t, height=size, width=size * 1.25)
+        self.facing = "right"
+        self.frame = 0
+        self.frames_left = 0
+        self.task = None
+
+    def run(self, step):
+        """Play the run animation; step > 0 = moving to the next page, < 0 = previous."""
+        self.facing = "right" if step > 0 else "left"
+        count = len(assets.run_frames(self.facing))
+        if not count:
+            return
+        self.frames_left = count * self.CYCLES  # a new page change restarts the run
+        if self.task is None:
+            self.task = asyncio.ensure_future(self._run(count))
+        else:
+            self.redraw()
+
+    async def _run(self, count):
+        try:
+            while self.frames_left > 0:
+                self.frame = (self.frame + 1) % count
+                self.frames_left -= 1
+                self.redraw()
+                await asyncio.sleep(self.FRAME_TIME)
+        finally:
+            self.task = None
+            self.frame = 0
+            self.facing = "right"  # standing still always faces right
+            self.redraw()
+
+    def paint(self, p, w, h):
+        frames = assets.run_frames(self.facing)
+        if not frames:
+            return
+        img = frames[self.frame % len(frames)]
+        ih = h - 8
+        iw = min(w, ih * img.size[0] / img.size[1])
+        ih = iw * img.size[1] / img.size[0]
+        p.ellipse(w / 2, h - 5, iw * 0.3, 3.5, self.t["line"])  # shadow
+        p.c.draw_image(img, (w - iw) / 2, h - 6 - ih, iw, ih)
+
 
 class PetView(Drawn):
     """主頁的寵物插畫（設計稿原圖）+ 想法泡泡。點寵物可以摸摸。"""

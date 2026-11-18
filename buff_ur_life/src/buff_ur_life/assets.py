@@ -52,5 +52,16 @@ def pet_image(pet_name, state, dark=False):
     return pet[key], image(pet[key])
 
 
+def run_frames(facing):
+    """The running-pet animation (tools/extract_run_frames.py), facing "left" or "right".
+
+    Empty list if the frames haven't been added to resources/pets/run/ yet.
+    """
+    frames = []
+    while (img := image(f"pets/run/{facing}_{len(frames)}.png")) is not None:
+        frames.append(img)
+    return frames
+
+
 def species(pet_name):
     return (PETS.get(pet_name) or PETS[DEFAULT_PET])["species"]
