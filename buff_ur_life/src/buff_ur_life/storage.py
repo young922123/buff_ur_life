@@ -40,7 +40,10 @@ class Store:
         except (OSError, ValueError):
             return
         self.tasks = [Task.from_dict(t) for t in data.get("tasks", [])]
-        self.settings.update(data.get("settings", {}))
+        settings = data.get("settings", {})
+        if settings.get("pet") == "阿奇":
+            settings["pet"] = DEFAULT_PET
+        self.settings.update(settings)
         self.affection = data.get("affection", 0)
         self.moods = data.get("moods", {})
         self.jar = data.get("jar", [])

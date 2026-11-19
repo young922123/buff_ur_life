@@ -3,6 +3,7 @@
 """
 
 import asyncio
+import copy
 import os
 import random
 import sys
@@ -28,7 +29,7 @@ KINDS = {"彈性任務（讓 AI 排時間）": "flex", "固定行程（上課、
 PRIORITY_CHOICES = {v: k for k, v in PRIORITY_LABEL.items()}
 DUMP_PLACEHOLDER = (
     "輸入內容…\n"
-    "想到什麼就打什麼，AI 會幫你拆成任務、排進接下來兩週。\n"
+    "想到什麼就打什麼，AI 會拆成任務並建議時間，確認後才加入行程。\n"
     "例：離散數學作業週日23:59要交很重要、下週一交程設作業、"
     "有空整理書桌、每週二10點到12點上機考、運動三次"
 )
@@ -79,6 +80,11 @@ class BuffUrLife(toga.App):
         self.week_start = self.today - timedelta(days=self.today.weekday())
         self.last_new = []  # ids of the tasks the last AI run created (新增頁的結果)
         self.plan_warnings = []
+        self.pending_plan = None
+        self.pending_existing_tasks = []
+        self.pending_original_tasks = []
+        self.pending_existing_ids = set()
+        self.pending_dump = ""
         self.editing = None  # (task, is_new) while the editor is open
         self.busy = False
         self.reminded = None
@@ -147,7 +153,9 @@ class BuffUrLife(toga.App):
 
     def build_ui(self):
         """(Re)build every page with the current theme."""
-        self.finish_slide()
+        pet_view = getattr(self, "pet_view", None)
+        if pet_view is not None:
+            pet_view.stop_animation()
         self.t = themes.get(self.store.settings["theme"])
         self.status_labels = []
         self.pages = [
@@ -174,90 +182,15 @@ class BuffUrLife(toga.App):
         self.refresh()
         self.show_page(self.page)
 
-    def show_page(self, index, animate=True):
+    def show_page(self, index):
         if index == ADD and self.page != ADD and not self.editing:
             self.refresh_add()
-        self.finish_slide()
-        old, self.page = self.page, index
+        old = self.page
+        self.page = index
         self.nav.select(index)
         if index != old:
             self.desk_pet.run(index - old)
-            if animate and self.scroll.content is self.pages[old]:
-                self.slide_task = asyncio.ensure_future(self.slide(old, index))
-                return
         self.scroll.content = self.pages[index]
-        self.scroll.vertical_position = 0
-
-    # 換頁的滑動動畫：把舊頁和新頁並排放進一條「軌道」，再把軌道往左/右推過去。
-    SLIDE_TIME = 0.3  # s
-
-    async def slide(self, old, new):
-        forward = new > old
-        a, b = (self.pages[old], self.pages[new]) if forward else (self.pages[new], self.pages[old])
-        width = self.pages[old].layout.content_width
-        span = width + a.style.margin_left + a.style.margin_right
-        track = toga.Box(style=Pack(direction=ROW, background_color=self.t["bg"]))
-        self.slide_state = track
-        self.scroll.content = None
-        for page in (a, b):
-            page.style.width = width
-        track.add(a, b)
-        self.scroll.content = track
-        move = self.track_mover(track)
-        move(0 if forward else span)
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        while (k := (loop.time() - start) / self.SLIDE_TIME) < 1:
-            moved = span * (1 - (1 - k) ** 3)  # ease-out: fast start, gentle stop
-            move(moved if forward else span - moved)
-            await asyncio.sleep(1 / 120)
-        self.slide_task = None
-        self.finish_slide()
-
-    def track_mover(self, track):
-        """move(offset) shifts the track left by `offset`.
-
-        Re-running the layout for every frame is too slow (whole pages get re-measured),
-        so on Windows the panel that holds the scroll container's widgets is moved
-        directly and the layout is done only once.
-        """
-        impl = self.scroll._impl
-        panel = getattr(impl, "native_content", None)
-        if panel is not None and hasattr(panel, "Location"):  # Windows (WinForms)
-            from System.Drawing import Point
-
-            impl.native.AutoScroll = False  # no scroll bar for the wide track
-
-            def move(offset):
-                width = impl.scale_in(track.layout.width)
-                if panel.Width < width:  # toga crops it to the viewport; show both pages
-                    panel.Width = width
-                panel.Location = Point(-impl.scale_in(offset), 0)
-            return move
-
-        def move(offset):  # other platforms: let the layout do it
-            track.style.margin_left = -round(offset)
-        return move
-
-    def finish_slide(self):
-        """End a running slide right away and show the current page normally."""
-        task, self.slide_task = getattr(self, "slide_task", None), None
-        if task is not None:
-            task.cancel()
-        track, self.slide_state = getattr(self, "slide_state", None), None
-        if track is None:
-            return
-        self.scroll.content = None
-        track.clear()
-        for page in self.pages:
-            del page.style.width
-        panel = getattr(self.scroll._impl, "native_content", None)
-        if panel is not None and hasattr(panel, "Location"):
-            from System.Drawing import Point
-
-            panel.Location = Point(0, 0)
-            self.scroll._impl.native.AutoScroll = True
-        self.scroll.content = self.pages[self.page]
         self.scroll.vertical_position = 0
 
     def swipe_page(self, step):
@@ -277,11 +210,13 @@ class BuffUrLife(toga.App):
     def build_home(self):
         s = self.store.settings
         page = self.page_box()
+        page.style.gap = 10
         self.date_pill = Pill(self.t, fmt_header(self.today), height=58, size=20)
-        self.pet_view = PetView(self.t, s["pet"], "", self.on_pat)
-        pat = Pill(self.t, "摸摸", height=52, size=15, bold=False, width=150,
+        self.pet_view = PetView(self.t, s["pet"], "")
+        pat = Pill(self.t, "摸摸", height=38, size=13, bold=False, width=112,
                    bg=self.t["accent"], fg=self.t["accent_text"], on_press=lambda w: self.on_pat())
         self.home_list = self.column(gap=8)
+        self.home_cards = []
         page.add(self.date_pill.canvas, self.pet_view.canvas, self.centered(pat.canvas),
                  Heading(self.t, "今日任務").canvas, self.home_list)
         return page
@@ -289,8 +224,7 @@ class BuffUrLife(toga.App):
     def today_items(self):
         return items_on(self.store.tasks, self.today)
 
-    def refresh_home(self):
-        s = self.store.settings
+    def refresh_home(self, rebuild_cards=True):
         items = self.today_items()
         flex = [x for x in items if x.kind == "flex"]
         done = sum(x.done for x in flex)
@@ -300,42 +234,67 @@ class BuffUrLife(toga.App):
             line = msg["text"]
         else:
             line = pet.status(self.species, len(flex), done, self.mood)
-        self.pet_view.show(line, "sleepy" if self.mood == "tired" else "normal")
+        state = "complete" if flex and done == len(flex) else (
+            "sleepy" if self.mood == "tired" else "normal"
+        )
+        self.home_pet_message, self.home_pet_state = line, state
+        self.pet_view.show(line, state)
+
+        if not rebuild_cards:
+            for card in self.home_cards:
+                card.redraw()
+            return
 
         self.home_list.clear()
+        self.home_cards = []
         if not items:
             self.home_list.add(self.label("今天沒有任務，好好休息 ☕", 12, color=self.t["sub"],
                                           align=CENTER, margin_top=8))
         for task in items:
             card = TaskCard(self.t, task, subtitle(task, self.today),
-                            on_check=self.on_toggle, on_open=self.open_editor)
+                            on_check=self.on_home_toggle, on_open=self.open_editor)
+            self.home_cards.append(card)
             self.home_list.add(card.canvas)
 
     def on_pat(self):
         self.store.affection += 1
         self.store.save()
-        self.pet_view.show(pet.pat_line(self.species), "happy")
+        self.pet_view.pat(
+            pet.pat_line(self.species), self.home_pet_message, self.home_pet_state
+        )
 
     def on_toggle(self, task):
         if task.kind == "fixed":
             self.open_editor(task)
             return
+        self.toggle_task(task)
+
+    def on_home_toggle(self, task):
+        self.toggle_task(task)
+
+    def toggle_task(self, task):
         task.done = not task.done
         if task.done:
             self.store.affection += 1
-            left = sum(1 for x in self.today_items() if x.kind == "flex" and not x.done)
-            if task.day == self.today.isoformat() and left == 0:
-                self.store.pet_message = {
-                    "day": self.today.isoformat(),
-                    "text": f"今天的任務全部完成！\n{pet.sound(self.species)}"
-                            f"～你超棒！",
-                }
+            if task.kind == "flex":
+                left = sum(1 for x in self.today_items() if x.kind == "flex" and not x.done)
+                if task.day == self.today.isoformat() and left == 0:
+                    self.store.pet_message = {
+                        "day": self.today.isoformat(),
+                        "text": f"今天的任務全部完成！\n{pet.sound(self.species)}"
+                                f"～你超棒！",
+                    }
         self.store.save()
-        # refresh() rebuilds the page, which makes the ScrollContainer jump back to the top;
-        # keep the user where they were so the circle they just tapped stays in view.
-        position = self.scroll.vertical_position
-        self.refresh()
-        self.scroll.vertical_position = min(position, self.scroll.max_vertical_position)
+        self.refresh_home(rebuild_cards=False)
+        if self.schedule_tab == 0:
+            if task.kind == "flex" and not task.day:
+                self.refresh_week_unscheduled()
+            for block in self.day_blocks:
+                block.redraw()
+        else:
+            self.month_view.redraw()
+            for card in self.agenda_cards:
+                card.redraw()
 
     # ------------------------------------------------------------ 行程
 
@@ -349,21 +308,26 @@ class BuffUrLife(toga.App):
         self.week_header = ArrowHeader(self.t, "", lambda: self.shift_week(-1),
                                        lambda: self.shift_week(1))
         self.week_days = self.column(gap=4)
+        self.day_blocks = []
+        self.week_unscheduled = self.column(gap=8)
+        self.unscheduled_cards = []
         replan = Pill(self.t, "請 AI 重新排程 ✨", height=48, size=14, width=230,
                       bg=self.t["accent"], fg=self.t["accent_text"],
                       on_press=lambda w: asyncio.ensure_future(self.on_replan()))
         week_status = self.label("", 11, color=self.t["sub"], align=CENTER)
         self.status_labels.append(week_status)
         self.week_box = self.column(gap=10)
-        self.week_box.add(self.week_header.canvas, self.week_days, self.centered(replan.canvas),
-                          week_status)
+        self.week_box.add(self.week_header.canvas, self.week_days, self.week_unscheduled,
+                          self.centered(replan.canvas), week_status)
 
         # 月計劃
-        self.month_view = MonthView(self.t, lambda: self.store.tasks,
-                                    lambda d: self.refresh_agenda())
+        self.month_view = MonthView(
+            self.t, lambda: self.store.tasks, lambda d: self.refresh_agenda(), self.open_editor
+        )
         self.month_header = ArrowHeader(self.t, self.month_view.title,
                                         lambda: self.shift_month(-1), lambda: self.shift_month(1))
         self.agenda = self.column(gap=6)
+        self.agenda_cards = []
         self.month_box = self.column(gap=10)
         self.month_box.add(self.month_header.canvas, self.month_view.canvas, self.agenda)
         return page
@@ -371,6 +335,7 @@ class BuffUrLife(toga.App):
     def on_schedule_tab(self, index):
         self.schedule_tab = index
         self.refresh_schedule()
+        self.scroll.vertical_position = 0
 
     def shift_week(self, step):
         self.week_start += timedelta(weeks=step)
@@ -396,30 +361,43 @@ class BuffUrLife(toga.App):
             f"{self.week_start.month}/{self.week_start.day} – {end.month}/{end.day}"
         )
         self.week_days.clear()
+        self.day_blocks = []
         for i in range(7):
             day = self.week_start + timedelta(days=i)
             block = DayBlock(self.t, day, self.store.tasks, self.on_toggle, self.open_editor,
                              last=i == 6)
+            self.day_blocks.append(block)
             self.week_days.add(block.canvas)
+
+        self.refresh_week_unscheduled()
+
+    def refresh_week_unscheduled(self):
+        self.week_unscheduled.clear()
+        self.unscheduled_cards = []
         unscheduled = [x for x in self.store.tasks if x.kind == "flex" and not x.done and not x.day]
         if unscheduled:
-            self.week_days.add(self.label(f"⏳ 還沒排進去的（{len(unscheduled)}）", 13, bold=True,
-                                          margin_top=10))
+            self.week_unscheduled.add(
+                self.label(f"⏳ 還沒排進去的（{len(unscheduled)}）", 13, bold=True, margin_top=10)
+            )
             for task in unscheduled:
-                self.week_days.add(TaskCard(self.t, task, subtitle(task, self.today),
-                                            on_check=self.on_toggle,
-                                            on_open=self.open_editor).canvas)
+                card = TaskCard(self.t, task, subtitle(task, self.today),
+                                on_check=self.on_toggle, on_open=self.open_editor)
+                self.unscheduled_cards.append(card)
+                self.week_unscheduled.add(card.canvas)
 
     def refresh_agenda(self):
         day = self.month_view.selected
         self.agenda.clear()
+        self.agenda_cards = []
         self.agenda.add(self.label(fmt_day(day), 14, bold=True, margin_top=4))
         items = items_on(self.store.tasks, day)
         if not items:
             self.agenda.add(self.label("這天沒有行程 ☕", 12, color=self.t["sub"]))
         for task in items:
-            self.agenda.add(TaskCard(self.t, task, subtitle(task, self.today),
-                                     on_check=self.on_toggle, on_open=self.open_editor).canvas)
+            card = TaskCard(self.t, task, subtitle(task, self.today),
+                            on_check=self.on_toggle, on_open=self.open_editor)
+            self.agenda_cards.append(card)
+            self.agenda.add(card.canvas)
 
     # ------------------------------------------------------------ 新增
 
@@ -448,13 +426,21 @@ class BuffUrLife(toga.App):
         if self.editing:
             return
         self.add_body.clear()
-        self.add_body.add(self.label("AI 整理結果", 13, color=self.t["sub"], align=CENTER,
+        is_pending = self.pending_plan is not None
+        heading = "AI 整理草稿（尚未加入行程）" if is_pending else "AI 整理結果"
+        self.add_body.add(self.label(heading, 13, color=self.t["sub"], align=CENTER,
                                      margin_top=6))
-        by_id = {x.id: x for x in self.store.tasks}
-        results = [by_id[i] for i in self.last_new if i in by_id]
+        if is_pending:
+            results = self.pending_plan.new_tasks
+        else:
+            by_id = {x.id: x for x in self.store.tasks}
+            results = [by_id[i] for i in self.last_new if i in by_id]
         if not results:
-            self.add_body.add(self.label("把事情丟進上面的框框，按「AI 整理並排程」", 11,
-                                         color=self.t["sub"], align=CENTER))
+            message = (
+                "這次沒有新增任務；若有既有行程調整，會列在下方。"
+                if is_pending else "把事情丟進上面的框框，按「AI 整理並排程」"
+            )
+            self.add_body.add(self.label(message, 11, color=self.t["sub"], align=CENTER))
         for task in results:
             sub = subtitle(task, self.today)
             if task.kind == "flex":
@@ -464,24 +450,51 @@ class BuffUrLife(toga.App):
                 sub = f"{fmt_day(task.day)} {task.time or ''} · {task.note}".strip(" ·")
             self.add_body.add(TaskCard(self.t, task, sub, on_check=self.open_editor,
                                        on_open=self.open_editor, mode="edit").canvas)
+        if is_pending:
+            originals = {task.id: task for task in self.pending_original_tasks}
+            updates = [
+                task for task in self.pending_existing_tasks
+                if task.id in self.pending_existing_ids and task.id in originals
+            ]
+            if updates:
+                self.add_body.add(self.label("AI 建議調整的既有任務", 12, bold=True))
+                for task in updates:
+                    self.add_body.add(TaskCard(
+                        self.t, task, subtitle(task, self.today), on_check=self.open_editor,
+                        on_open=self.open_editor, mode="edit",
+                    ).canvas)
         for w in self.plan_warnings:
             self.add_body.add(self.label(f"⚠ {w}", 11, color="#C0392B"))
-        plus = RoundButton(self.t, "plus", 64, self.t["accent"],
-                           lambda w: self.open_editor(None))
-        self.add_body.add(self.centered(plus.canvas))
+        if is_pending:
+            self.add_body.add(toga.Box(
+                children=[
+                    toga.Button("確認並加入行程", on_press=self.confirm_pending_plan),
+                    toga.Button("取消草稿", on_press=self.cancel_pending_plan),
+                ],
+                style=Pack(direction=ROW, gap=8, margin_top=8),
+            ))
+        if not is_pending:
+            plus = RoundButton(self.t, "plus", 64, self.t["accent"],
+                               lambda w: self.open_editor(None))
+            self.add_body.add(self.centered(plus.canvas))
 
     async def on_dump(self):
+        if self.pending_plan is not None:
+            await self.main_window.dialog(toga.InfoDialog(
+                "還有未確認草稿", "請先確認加入或取消目前草稿，再整理新的內容。"
+            ))
+            return
         text = self.dump_input.value.strip()
         if not text:
             await self.main_window.dialog(
                 toga.InfoDialog("還沒有內容", "先把腦袋裡的事打進框框（或按麥克風用說的）")
             )
             return
-        plan = await self.run_ai(text)
+        plan = await self.run_ai(text, defer=True)
         if plan is None:
             return
+        self.pending_dump = text
         self.dump_input.value = ""
-        self.last_new = [x.id for x in plan.new_tasks]
         self.plan_warnings = plan.warnings
         self.refresh_add()
 
@@ -492,15 +505,21 @@ class BuffUrLife(toga.App):
                 toga.InfoDialog("AI 排程完成", "\n".join(f"⚠ {w}" for w in plan.warnings))
             )
 
-    async def run_ai(self, dump):
+    async def run_ai(self, dump, defer=False):
         """Ask Claude to parse `dump` (may be empty) and (re)schedule everything."""
         if self.busy:
+            return None
+        if self.pending_plan is not None and not defer:
+            await self.main_window.dialog(toga.InfoDialog(
+                "還有未確認草稿", "請先確認加入或取消目前草稿，再重新排程。"
+            ))
             return None
         self.busy = True
         self.status("🐾 AI 正在幫你整理、排程……")
         self.pet_view.show("讓我想想喔……", "normal")
         settings, mood, today, now = dict(self.store.settings), self.mood, self.today, datetime.now()
-        tasks = list(self.store.tasks)
+        original_tasks = copy.deepcopy(self.store.tasks) if defer else None
+        tasks = copy.deepcopy(self.store.tasks) if defer else list(self.store.tasks)
         try:
             data = await asyncio.get_running_loop().run_in_executor(
                 None, lambda: make_plan(dump, tasks, settings, today, now, mood)
@@ -512,6 +531,26 @@ class BuffUrLife(toga.App):
             return None
         finally:
             self.busy = False
+        if defer:
+            plan = apply_plan(data, tasks, today)
+            self.pending_plan = plan
+            self.pending_existing_tasks = tasks
+            self.pending_original_tasks = original_tasks
+            originals = {task.id: task for task in original_tasks}
+            self.pending_existing_ids = {
+                task.id for task in tasks
+                if task.id in originals
+                and (task.day, task.time) != (originals[task.id].day, originals[task.id].time)
+            }
+            self.plan_warnings = plan.warnings
+            if plan.unscheduled:
+                plan.warnings.append(
+                    f"有 {len(plan.unscheduled)} 件事這兩週排不下，在「行程」頁最下面"
+                )
+            self.status("草稿已整理，確認後才會加入行程")
+            self.refresh()
+            return plan
+
         plan = apply_plan(data, self.store.tasks, today)
         self.store.tasks.extend(plan.new_tasks)
         if plan.pet_message:
@@ -522,6 +561,51 @@ class BuffUrLife(toga.App):
         self.status(f"✨ 排好了（{now:%H:%M}）")
         self.refresh()
         return plan
+
+    def confirm_pending_plan(self, widget=None):
+        if self.pending_plan is None:
+            return
+        originals = {task.id: task for task in self.pending_original_tasks}
+        updates = {task.id: task for task in self.pending_existing_tasks}
+        current = {task.id: task for task in self.store.tasks}
+        for task_id, proposal in updates.items():
+            if task_id not in self.pending_existing_ids:
+                continue
+            original = originals.get(task_id)
+            existing = current.get(task_id)
+            if original is None or existing is None or existing.to_dict() != original.to_dict():
+                continue
+            if existing.done or existing.pinned or existing.kind != "flex":
+                continue
+            for field_name in Task.__dataclass_fields__:
+                if field_name not in ("id", "done"):
+                    setattr(existing, field_name, getattr(proposal, field_name))
+        plan = self.pending_plan
+        self.store.tasks.extend(plan.new_tasks)
+        if plan.pet_message:
+            self.store.pet_message = {"day": self.today.isoformat(), "text": plan.pet_message}
+        self.last_new = [task.id for task in plan.new_tasks]
+        self.pending_plan = None
+        self.pending_existing_tasks = []
+        self.pending_original_tasks = []
+        self.pending_existing_ids = set()
+        self.pending_dump = ""
+        self.store.save()
+        self.status("已確認，任務已加入行程")
+        self.refresh()
+
+    def cancel_pending_plan(self, widget=None):
+        if self.pending_plan is None:
+            return
+        self.pending_plan = None
+        self.pending_existing_tasks = []
+        self.pending_original_tasks = []
+        self.pending_existing_ids = set()
+        self.dump_input.value = self.pending_dump
+        self.pending_dump = ""
+        self.plan_warnings = []
+        self.status("草稿已取消，尚未加入行程")
+        self.refresh()
 
     async def on_mic(self, target):
         target.focus()
@@ -590,18 +674,29 @@ class BuffUrLife(toga.App):
             toga.Button("取消", on_press=self.close_editor, style=Pack(flex=1)),
         )
         form.add(buttons)
-        if not is_new:
+        if not is_new and not self._is_pending_existing_task(task):
             form.add(toga.Button("刪除這個項目",
                                  on_press=lambda w: asyncio.ensure_future(self.delete_editing()),
                                  style=Pack(margin_top=6)))
         self.add_body.clear()
         self.add_body.add(form)
-        self.show_page(ADD, animate=False)
+        self.show_page(ADD)
         self.scroll.vertical_position = self.scroll.max_vertical_position
 
     def close_editor(self, widget=None):
         self.editing = None
         self.refresh_add()
+
+    def _is_pending_existing_task(self, task):
+        return task.id in self.pending_existing_ids
+
+    def _is_pending_task(self, task):
+        if self.pending_plan is None:
+            return False
+        return (
+            task.id in self.pending_existing_ids
+            or any(draft.id == task.id for draft in self.pending_plan.new_tasks)
+        )
 
     async def save_editor(self):
         task, is_new = self.editing
@@ -623,6 +718,10 @@ class BuffUrLife(toga.App):
         task.minutes = int(self.ed_minutes.value or 30)
         task.weekly = bool(self.ed_weekly.value) and kind == "fixed"
         task.pinned = kind == "flex" and day is not None  # 你自己指定的時間，AI 不會再移動
+        if self._is_pending_task(task):
+            self.editing = None
+            self.refresh_add()
+            return
         if is_new:
             self.store.tasks.append(task)
             self.last_new.append(task.id)
@@ -635,6 +734,20 @@ class BuffUrLife(toga.App):
     async def delete_editing(self):
         task, _ = self.editing
         if await self.main_window.dialog(toga.ConfirmDialog("刪除", f"確定要刪除「{task.title}」嗎？")):
+            if self.pending_plan and any(
+                draft.id == task.id for draft in self.pending_plan.new_tasks
+            ):
+                self.pending_plan.new_tasks = [
+                    draft for draft in self.pending_plan.new_tasks if draft.id != task.id
+                ]
+                self.editing = None
+                self.refresh_add()
+                return
+            if self._is_pending_existing_task(task):
+                self.editing = None
+                self.pending_existing_ids.discard(task.id)
+                self.refresh_add()
+                return
             self.store.remove(task.id)
             self.store.save()
             self.editing = None

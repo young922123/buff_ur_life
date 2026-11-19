@@ -295,7 +295,8 @@ class TaskCard(Drawn):
                         (cx + 12, cy - 8), (cx + 1, cy + 3), (cx - 4, cy + 4)], ink, 1.4)
 
     def press(self, x, y):
-        if x > self.size[0] - 76 and self.on_check:
+        cx, cy = self.size[0] - 40, self.size[1] / 2
+        if self.on_check and abs(x - cx) <= 16 and abs(y - cy) <= 16:
             self.on_check(self.task)
         elif self.on_open:
             self.on_open(self.task)
@@ -475,29 +476,158 @@ class DesktopPet(Drawn):
         p.c.draw_image(img, (w - iw) / 2, h - 6 - ih, iw, ih)
 
 
-class PetView(Drawn):
-    """主頁的寵物插畫（設計稿原圖）+ 想法泡泡。點寵物可以摸摸。"""
+def _fit_image_rect(image_size, x, y, width, height):
+    scale = min(width / image_size[0], height / image_size[1])
+    image_width, image_height = image_size[0] * scale, image_size[1] * scale
+    return (
+        x + (width - image_width) / 2,
+        y + (height - image_height) / 2,
+        image_width,
+        image_height,
+    )
 
-    def __init__(self, t, pet_name, message, on_pat):
-        super().__init__(t, height=280)
-        self.pet_name, self.message, self.on_pat = pet_name, message, on_pat
-        self.state = "normal"  # normal / happy
+
+def _align_image_visible_bounds(visible_bounds, target_bounds):
+    left, top, right, bottom = visible_bounds
+    target_x, target_y, target_width, target_height = target_bounds
+    image_width = target_width / (right - left)
+    image_height = target_height / (bottom - top)
+    return (
+        target_x - left * image_width,
+        target_y - top * image_height,
+        image_width,
+        image_height,
+    )
+
+
+class PetView(Drawn):
+    """主頁的寵物插畫（設計稿原圖）+ 想法泡泡。"""
+
+    def __init__(self, t, pet_name, message):
+        super().__init__(t, height=190)
+        self.pet_name, self.message = pet_name, message
+        self.state = "normal"
+        self.frame = 0
+        self.animation_task = None
 
     def show(self, message, state=None):
         self.message = message
-        if state:
+        state = state or self.state
+        if state != self.state:
+            self._cancel_animation()
             self.state = state
+            self.frame = 0
+            if state == "complete" and assets.pet_effect(self.pet_name, "star1"):
+                self.animation_task = asyncio.ensure_future(self._animate_complete())
         self.redraw()
 
+    def pat(self, message, return_message, return_state):
+        self._cancel_animation()
+        self.message = message
+        self.state = "happy"
+        self.frame = 0
+        self.animation_task = asyncio.ensure_future(
+            self._animate_pat(return_message, return_state)
+        )
+        self.redraw()
+
+    def _cancel_animation(self):
+        task, self.animation_task = self.animation_task, None
+        if task is not None:
+            task.cancel()
+
+    def stop_animation(self):
+        self._cancel_animation()
+
+    async def _animate_pat(self, return_message, return_state):
+        task = asyncio.current_task()
+        try:
+            for frame in range(20):
+                self.frame = frame
+                self.redraw()
+                await asyncio.sleep(0.25)
+        finally:
+            if self.animation_task is task:
+                self.animation_task = None
+                self.show(return_message, return_state)
+
+    async def _animate_complete(self):
+        task = asyncio.current_task()
+        try:
+            while self.state == "complete":
+                self.frame = (self.frame + 1) % 2
+                self.redraw()
+                await asyncio.sleep(0.45)
+        finally:
+            if self.animation_task is task:
+                self.animation_task = None
+                self.redraw()
+
     def paint(self, p, w, h):
-        r = min(w * 0.21, 98)
-        bx, by = w - r - 6, h * 0.46
+        r = min(w * 0.17, 74)
+        bx, by = w - r - 6, h * 0.48
         box_w = bx - r * 0.75  # 寵物可以用到泡泡左邊為止
         name, img = assets.pet_image(self.pet_name, self.state, self.t.get("dark"))
+        cat_x, cat_y = 4, 0
+        cat_w, cat_h = box_w * 0.84, h
+        scale = 0.72 if self.pet_name == "賓士貓" and self.state in ("normal", "happy") else 1.0
+        art_w, art_h = cat_w * scale, cat_h * scale
+        art_x, art_y = cat_x + (cat_w - art_w) / 2, cat_y + (cat_h - art_h) / 2
+        pet_x, pet_y, pet_w, pet_h = art_x, art_y, art_w, art_h
         if img is not None:
-            draw_fitted(p, img, 0, 4, box_w, h - 8)
+            pet_x, pet_y, pet_w, pet_h = _fit_image_rect(
+                img.size, art_x, art_y, art_w, art_h
+            )
+            if self.pet_name == "賓士貓" and self.state == "happy":
+                normal_name, normal_img = assets.pet_image(
+                    self.pet_name, "normal", self.t.get("dark")
+                )
+                normal_bounds = assets.PET_VISIBLE_BOUNDS.get(normal_name)
+                happy_bounds = assets.PET_VISIBLE_BOUNDS.get(name)
+                if normal_img is not None and normal_bounds and happy_bounds:
+                    normal_rect = _fit_image_rect(
+                        normal_img.size, art_x, art_y, art_w, art_h
+                    )
+                    left, top, right, bottom = normal_bounds
+                    normal_x, normal_y, normal_w, normal_h = normal_rect
+                    target_bounds = (
+                        normal_x + left * normal_w,
+                        normal_y + top * normal_h,
+                        (right - left) * normal_w,
+                        (bottom - top) * normal_h,
+                    )
+                    pet_x, pet_y, pet_w, pet_h = _align_image_visible_bounds(
+                        happy_bounds, target_bounds
+                    )
+            p.c.draw_image(img, pet_x, pet_y, pet_w, pet_h)
         else:
-            draw_missing(p, box_w * 0.15, 20, box_w * 0.7, h - 40, name, self.t["sub"])
+            draw_missing(p, art_x, art_y, art_w, art_h, name, self.t["sub"])
+
+        if self.state == "happy":
+            heart = assets.pet_effect(self.pet_name, "heart")
+            if heart is not None:
+                size = min(72, box_w * 0.36)
+                progress = self.frame / 19
+                p.c.draw_image(
+                    heart,
+                    pet_x + pet_w * 0.77 - size * 0.25 + progress * 8,
+                    pet_y + pet_h * 0.02 - size * 0.12 - progress * 26,
+                    size, size,
+                )
+        elif self.state == "complete":
+            star1 = assets.pet_effect(self.pet_name, "star1")
+            star2 = assets.pet_effect(self.pet_name, "star2")
+            if star1 is not None and star2 is not None:
+                size = min(78, cat_w * 0.4)
+                upper_left = star1 if self.frame % 2 == 0 else star2
+                lower_right = star2 if self.frame % 2 == 0 else star1
+                draw_fitted(
+                    p, upper_left, art_x + art_w * 0.05, art_y + art_h * 0.06, size, size,
+                )
+                draw_fitted(
+                    p, lower_right, art_x + art_w * 0.62,
+                    art_y + art_h * 0.56, size, size,
+                )
 
         # 想法泡泡
         p.circle(bx - r * 0.98, by - r * 1.0, r * 0.09, "#FFFFFF", OUTLINE, 3)
@@ -509,6 +639,3 @@ class PetView(Drawn):
         top = by - (len(lines) - 1) * line_h / 2
         for i, line in enumerate(lines):
             p.text(line, bx, top + i * line_h, "#111111", f, center=True)
-
-    def press(self, x, y):
-        self.on_pat()

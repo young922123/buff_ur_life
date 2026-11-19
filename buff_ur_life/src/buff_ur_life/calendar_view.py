@@ -29,12 +29,14 @@ class MonthView(Drawn):
     HEAD = 46
     CHIP = 24
 
-    def __init__(self, t, get_tasks, on_select):
+    def __init__(self, t, get_tasks, on_select, on_task_select=None):
         super().__init__(t, height=560)
         self.get_tasks, self.on_select = get_tasks, on_select
+        self.on_task_select = on_task_select
         self.selected = date.today()
         self.month = self.selected.replace(day=1)
         self.weeks = []
+        self.hits = []
 
     @property
     def title(self):
@@ -48,20 +50,31 @@ class MonthView(Drawn):
     def press(self, x, y):
         if not self.weeks or y < self.HEAD:
             return
+        for x0, y0, x1, y1, day, task in self.hits:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                self.select_day(day)
+                if self.on_task_select is not None:
+                    self.on_task_select(task)
+                return
+
         w, h = self.size
         row = int((y - self.HEAD) // ((h - self.HEAD) / len(self.weeks)))
         col = int(x // (w / 7))
         if 0 <= row < len(self.weeks) and 0 <= col < 7:
-            self.selected = self.weeks[row][col]
-            if self.selected.month != self.month.month:
-                self.month = self.selected.replace(day=1)
-            self.redraw()
-            self.on_select(self.selected)
+            self.select_day(self.weeks[row][col])
+
+    def select_day(self, day):
+        self.selected = day
+        if self.selected.month != self.month.month:
+            self.month = self.selected.replace(day=1)
+        self.redraw()
+        self.on_select(self.selected)
 
     def paint(self, p, w, h):
         t = self.t
         grid, muted = t["line"], t["sub"]
         today = date.today()
+        self.hits = []
         tasks = self.get_tasks()
         self.weeks = calendar.Calendar(firstweekday=6).monthdatescalendar(
             self.month.year, self.month.month
@@ -89,18 +102,22 @@ class MonthView(Drawn):
                     num_color = "#D9534F"
                 p.text(str(d.day), x + cw / 2, cy, num_color, font(12), center=True)
 
-                chips = [(holiday, "#F3C6C4")] if holiday else []
+                chips = [(holiday, "#F3C6C4", None)] if holiday else []
                 for task in items_on(tasks, d):
                     chips.append((("✓" if task.done else "") + task.title,
-                                  t["check"] if task.done else chip_color(t, task)))
+                                  t["check"] if task.done else chip_color(t, task), task))
                 room = int((rh - 36) // (self.CHIP + 3))
                 if len(chips) > room > 0:
-                    chips = chips[:room - 1] + [(f"+{len(chips) - room + 1}", t["check"])]
+                    chips = chips[:room - 1] + [
+                        (f"+{len(chips) - room + 1}", t["check"], None)
+                    ]
                 cy = y + 36
-                for label, color in chips[:max(room, 0)]:
+                for label, color, task in chips[:max(room, 0)]:
                     p.rect(x + 2, cy, cw - 4, self.CHIP, color, 4)
                     p.text(p.fit(label, cw - 8, font(9)), x + cw / 2, cy + self.CHIP / 2,
                            t["title"] if not t.get("dark") else "#2E3250", font(9), center=True)
+                    if task is not None:
+                        self.hits.append((x + 2, cy, x + cw - 2, cy + self.CHIP, d, task))
                     cy += self.CHIP + 3
 
 
@@ -132,12 +149,15 @@ class DayBlock(Drawn):
         cf = font(11)
         for task in self.fixed:
             text = f"{task.time} {task.title}" if task.time else task.title
+            if task.done:
+                text = f"✓ {text}"
             cw = p.width(text, cf) + 24
             if x + cw > w - 4:
                 p.text(f"+{len(self.fixed) - self.fixed.index(task)}", x, self.HEAD / 2,
                        t["sub"], cf)
                 break
-            p.rect(x, self.HEAD / 2 - 14, cw, 28, chip_color(t, task), 14)
+            fill = t["check"] if task.done else chip_color(t, task)
+            p.rect(x, self.HEAD / 2 - 14, cw, 28, fill, 14)
             p.text(text, x + 12, self.HEAD / 2, t["title"] if not t.get("dark") else "#2E3250",
                    cf)
             self.hits.append((x, 0, x + cw, self.HEAD, task, False))

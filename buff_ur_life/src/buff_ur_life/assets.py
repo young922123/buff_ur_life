@@ -11,13 +11,27 @@ RESOURCES = Path(__file__).parent / "resources"
 
 # 寵物：每一種有「平常」和「開心（被摸摸）」兩張圖
 PETS = {
-    "賓士貓": {"species": "cat", "normal": "pets/tuxedo_sit.png", "happy": "pets/tuxedo_stretch.png"},
+    "賓士貓": {
+        "species": "cat",
+        "normal": "pets/阿奇/阿奇_正常狀態.PNG",
+        "happy": "pets/阿奇/阿奇_摸摸.PNG",
+        "complete": "pets/阿奇/阿奇_伸懶腰.PNG",
+        "heart": "pets/阿奇/素材_愛心.PNG",
+        "star1": "pets/阿奇/素材_星星1.PNG",
+        "star2": "pets/阿奇/素材_星星2.PNG",
+    },
     "灰白貓": {"species": "cat", "normal": "pets/gray_lying.png", "happy": "pets/gray_stretch.png"},
     "白線貓": {"species": "cat", "normal": "pets/line_cat.png", "happy": "pets/line_cat.png",
               "dark_only": True},  # 白色線條，只在深色主題看得到
     "鸚鵡": {"species": "bird", "normal": "pets/parrot.png", "happy": "pets/parrot.png"},
 }
 DEFAULT_PET = "賓士貓"
+
+# Visible artwork bounds, normalized to the source image size.
+PET_VISIBLE_BOUNDS = {
+    PETS["賓士貓"]["normal"]: (59 / 715, 19 / 758, 671 / 715, 1.0),
+    PETS["賓士貓"]["happy"]: (101 / 749, 53 / 803, 691 / 749, 1.0),
+}
 
 NAV_ICONS = ["icons/home.png", "icons/schedule.png", None, "icons/mood.png",
              "icons/settings.png"]  # None = 中間的「＋」圓鈕
@@ -48,8 +62,16 @@ def pet_image(pet_name, state, dark=False):
     if pet_name not in available_pets(dark):
         pet_name = DEFAULT_PET
     pet = PETS[pet_name]
-    key = "happy" if state == "happy" else "normal"
-    return pet[key], image(pet[key])
+    key = state if state in ("normal", "happy", "complete") else "normal"
+    name = pet.get(key) or pet.get("happy") or pet["normal"]
+    return name, image(name)
+
+
+def pet_effect(pet_name, effect):
+    """Return an optional decorative image for a pet state."""
+    pet = PETS.get(pet_name, {})
+    name = pet.get(effect)
+    return image(name) if name else None
 
 
 def run_frames(facing):

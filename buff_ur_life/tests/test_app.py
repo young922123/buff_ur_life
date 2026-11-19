@@ -1,14 +1,144 @@
 """Tests for the AI planner glue (no network: Claude's reply is faked)."""
 
+import asyncio
 import json
 from datetime import date, datetime
+from types import SimpleNamespace
 
+from buff_ur_life import assets
 from buff_ur_life.ai import PLAN_SCHEMA, apply_plan, build_request, relevant_tasks
+from buff_ur_life.app import BuffUrLife
+from buff_ur_life.calendar_view import MonthView
 from buff_ur_life.models import Task
 from buff_ur_life.scheduler import items_on, subtitle
-from buff_ur_life.storage import DEFAULT_SETTINGS
+from buff_ur_life.storage import DEFAULT_SETTINGS, Store
+from buff_ur_life.widgets import (
+    TaskCard, _align_image_visible_bounds, _fit_image_rect,
+)
 
 TODAY = date(2026, 11, 5)  # a Thursday
+
+
+def test_legacy_achi_setting_uses_tuxedo_pet(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"settings": {"pet": "阿奇"}}), encoding="utf-8")
+
+    store = Store(path)
+
+    assert store.settings["pet"] == "賓士貓"
+
+
+def test_task_card_check_hit_area_does_not_open_editor():
+    task = Task("整理書桌")
+    checked, opened = [], []
+    card = TaskCard.__new__(TaskCard)
+    card.size = (320, 78)
+    card.task = task
+    card.on_check = checked.append
+    card.on_open = opened.append
+
+    card.press(280, 39)
+    card.press(250, 39)
+    card.press(310, 39)
+
+    assert checked == [task]
+    assert opened == [task, task]
+
+
+def test_month_task_chip_opens_task_detail():
+    day = date(2026, 11, 19)
+    task = Task("行程", day=day.isoformat())
+    view = MonthView.__new__(MonthView)
+    view.weeks = [[day]]
+    view.hits = [(10, 50, 100, 74, day, task)]
+    view.month = day.replace(day=1)
+    view.selected = day
+    view.on_select_calls = []
+    view.on_task_calls = []
+    view.on_select = view.on_select_calls.append
+    view.on_task_select = view.on_task_calls.append
+    view.redraw = lambda: None
+
+    view.press(20, 60)
+
+    assert view.on_select_calls == [day]
+    assert view.on_task_calls == [task]
+
+
+def test_pet_normal_and_pat_visible_artwork_aligns():
+    normal_name, happy_name = assets.PETS["賓士貓"]["normal"], assets.PETS["賓士貓"]["happy"]
+    normal_bounds = assets.PET_VISIBLE_BOUNDS[normal_name]
+    happy_bounds = assets.PET_VISIBLE_BOUNDS[happy_name]
+    normal_x, normal_y, normal_w, normal_h = _fit_image_rect(
+        (715, 758), 12, 4, 160, 136
+    )
+    left, top, right, bottom = normal_bounds
+    target_bounds = (
+        normal_x + left * normal_w,
+        normal_y + top * normal_h,
+        (right - left) * normal_w,
+        (bottom - top) * normal_h,
+    )
+    happy_x, happy_y, happy_w, happy_h = _align_image_visible_bounds(
+        happy_bounds, target_bounds
+    )
+    left, top, right, bottom = happy_bounds
+    aligned_happy_bounds = (
+        happy_x + left * happy_w,
+        happy_y + top * happy_h,
+        (right - left) * happy_w,
+        (bottom - top) * happy_h,
+    )
+
+    assert all(abs(actual - expected) < 1e-9
+               for actual, expected in zip(aligned_happy_bounds, target_bounds))
+
+
+def test_ai_dump_stays_a_draft_until_confirmed(monkeypatch):
+    existing = Task("既有任務", id="existing")
+    response = {
+        "new_tasks": [
+            {"title": "AI 任務", "kind": "flex", "minutes": 30, "priority": "normal",
+             "note": "", "day": "2026-11-20", "time": "10:00", "due": None,
+             "due_time": None, "weekly": False},
+        ],
+        "schedule": [{"id": "existing", "day": "2026-11-21", "time": "09:00"}],
+        "warnings": [],
+        "pet_message": "加油！",
+    }
+    monkeypatch.setattr("buff_ur_life.app.make_plan", lambda *args: response)
+    saved = []
+    app = BuffUrLife.__new__(BuffUrLife)
+    app.store = SimpleNamespace(
+        settings=dict(DEFAULT_SETTINGS), moods={}, tasks=[existing], pet_message={},
+        save=lambda: saved.append(True),
+    )
+    app.busy = False
+    app.pending_plan = None
+    app.pending_existing_tasks = []
+    app.pending_original_tasks = []
+    app.pending_existing_ids = set()
+    app.pending_dump = ""
+    app.last_new = []
+    app.plan_warnings = []
+    app.status = lambda text: None
+    app.pet_view = SimpleNamespace(show=lambda message, state: None)
+    app.refresh = lambda: None
+
+    plan = asyncio.run(app.run_ai("新增任務", defer=True))
+
+    assert len(plan.new_tasks) == 1
+    assert app.store.tasks == [existing]
+    assert (existing.day, existing.time) == (None, None)
+    assert not saved
+
+    plan.new_tasks[0].title = "使用者修改後"
+    app.confirm_pending_plan()
+
+    assert existing.day == "2026-11-21"
+    assert app.store.tasks[1].title == "使用者修改後"
+    assert app.store.pet_message["text"] == "加油！"
+    assert saved == [True]
 
 
 def test_schema_is_strict():
