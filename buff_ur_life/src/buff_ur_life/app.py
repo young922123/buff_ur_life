@@ -3,6 +3,7 @@
 """
 
 import asyncio
+import math
 import os
 import random
 import sys
@@ -11,7 +12,7 @@ from datetime import date, datetime, timedelta
 import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
-from . import assets, pet
+from . import assets, pet, pet_overlay
 from . import theme as themes
 from .ai import PlanError, apply_plan, make_plan
 from .calendar_view import DayBlock, MonthView
@@ -20,7 +21,7 @@ from .scheduler import WEEKDAY_CN, fmt_day, fmt_header, items_on, subtitle
 from .storage import Store
 from .widgets import (
     ArrowHeader, Drawn, Heading, NavBar, PetView, Pill, RoundButton, DesktopPet, Segmented,
-    TaskCard,
+    TaskCard, pause_warming, warm_up,
 )
 
 HOME, SCHEDULE, ADD, MOOD, SETTINGS = range(5)
@@ -86,6 +87,8 @@ class BuffUrLife(toga.App):
         self.main_window = toga.MainWindow(title="輕日常", size=(430, 820))
         self.build_ui()
         self.main_window.show()
+        if isinstance(self.desk_pet, pet_overlay.PetOverlay):
+            self.desk_pet.show()
         self.loop.create_task(self.reminder_loop())
 
     # ------------------------------------------------------------ helpers
@@ -174,16 +177,25 @@ class BuffUrLife(toga.App):
         nav_box = toga.Box(children=[self.nav.canvas],
                            style=Pack(direction=COLUMN, margin=(4, 24, 14, 24),
                                       background_color=self.t["bg"]))
-        # 左下角的桌面寵物，在導覽列正上方；換頁時原地跑一下
-        self.desk_pet = DesktopPet(self.t)
-        pet_box = toga.Box(children=[self.desk_pet.canvas],
-                           style=Pack(direction=ROW, margin=(0, 24, 0, 24),
-                                      background_color=self.t["bg"]))
+        rows = [self.pager, nav_box]
+        # 左下角的桌面寵物，換頁時原地跑一下。Windows 上牠浮在頁面上、站在導覽列上緣，
+        # 不另外佔一列；其他平台沒辦法疊放元件，就放在導覽列正上方的一列。
+        if pet_overlay.supported(self):
+            if getattr(self, "desk_pet", None) is None:
+                self.desk_pet = pet_overlay.PetOverlay(self, self.t)
+            else:
+                self.desk_pet.set_theme(self.t)
+        else:
+            self.desk_pet = DesktopPet(self.t)
+            rows.insert(1, toga.Box(children=[self.desk_pet.canvas],
+                                    style=Pack(direction=ROW, margin=(0, 24, 0, 24),
+                                               background_color=self.t["bg"])))
         Drawn.on_swipe = self.swipe_page
         self.main_window.content = toga.Box(
-            children=[self.pager, pet_box, nav_box],
-            style=Pack(direction=COLUMN, background_color=self.t["bg"]),
+            children=rows, style=Pack(direction=COLUMN, background_color=self.t["bg"]),
         )
+        if isinstance(self.desk_pet, pet_overlay.PetOverlay):
+            self.desk_pet.attach(self.nav.canvas)
         # on_resize fires before toga lays the window out again, so measure a tick later
         self.main_window.on_resize = lambda window, **kw: self.loop.call_soon(self.fit_pages)
         self.refresh()
@@ -209,16 +221,25 @@ class BuffUrLife(toga.App):
     def show_page(self, index, animate=True):
         if index == ADD and self.page != ADD and not self.editing:
             self.refresh_add()
+        # Finish any slide still running *before* switching self.page: stop_slide snaps the
+        # track to self.page, and doing it after made every slide jump to the new page and
+        # back again right as it started (a full extra repaint — a visible hitch).
+        self.stop_slide()
         old, self.page = self.page, index
         self.nav.select(index)
         if index != old:
             self.desk_pet.run(index - old)
             self.scroll.vertical_position = 0
-        self.stop_slide()
         if animate and index != old:
-            self.offset = old * self.page_width
-            self.place_track(self.offset)
+            # Draw everything the slide will uncover before it starts moving; drawing it
+            # during the first frames is what made the slide stutter as it set off.
+            for i in range(min(old, index), max(old, index) + 1):
+                warm_up(self.scrolls[i])
+            warm_up(self.nav.canvas)
+            pause_warming(True)
             self.slide_task = asyncio.ensure_future(self.slide(self.offset, index * self.page_width))
+        else:
+            self.stop_slide()  # no animation: just show the page
 
     # 換頁的滑動動畫：把軌道從舊頁的位置推到新頁的位置。
     SLIDE_TIME = 0.3  # s
@@ -227,7 +248,7 @@ class BuffUrLife(toga.App):
         loop = asyncio.get_running_loop()
         start = loop.time()
         while (k := (loop.time() - start) / self.SLIDE_TIME) < 1:
-            eased = 1 - (1 - k) ** 3  # ease-out: fast start, gentle stop
+            eased = (1 - math.cos(math.pi * k)) / 2  # ease-in-out: no jolt at the start
             self.offset = start_offset + (end_offset - start_offset) * eased
             self.place_track(self.offset)
             await asyncio.sleep(1 / 120)
@@ -239,6 +260,7 @@ class BuffUrLife(toga.App):
         task, self.slide_task = getattr(self, "slide_task", None), None
         if task is not None:
             task.cancel()
+        pause_warming(False)
         if hasattr(self, "pager"):
             self.offset = self.page * self.page_width
             self.place_track(self.offset)
@@ -256,8 +278,12 @@ class BuffUrLife(toga.App):
             from System.Drawing import Point
 
             def move(offset):
-                impl.native.AutoScroll = False  # no horizontal scroll bar
-                panel.Location = Point(-impl.scale_in(offset), 0)
+                if impl.native.AutoScroll:
+                    impl.native.AutoScroll = False  # no horizontal scroll bar
+                x = -impl.scale_in(offset)
+                if panel.Location.X != x or panel.Location.Y != 0:
+                    panel.Location = Point(x, 0)
+                    panel.Update()  # paint what just slid into view now, not frames later
 
             refreshed = impl.refreshed
 

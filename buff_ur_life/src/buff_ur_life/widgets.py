@@ -14,6 +14,154 @@ from . import theme as themes
 OUTLINE = "#1A1A1A"
 
 
+_pending = {}  # toga.Canvas -> its WinForms impl, for canvases whose bitmap is out of date
+_warming = {"scheduled": False, "paused": False}
+
+
+def _cache_canvas_paint():
+    """Windows: keep each canvas's last drawing as a bitmap and just copy that to the screen.
+
+    Toga repaints a canvas by replaying every drawing command in Python (text goes through
+    GraphicsPath, which is slow) each time any part of it is uncovered — e.g. on every
+    frame while a page slides in, which made page switching lag. The drawing commands
+    only change when the canvas is redrawn or resized, so between those the cached bitmap
+    is identical and copying it is far cheaper.
+
+    Pages that are off screen never get painted, so their bitmaps are also rendered ahead
+    of time in idle moments (see warm_up); otherwise the first frames of a slide would
+    have to draw the whole incoming page from scratch, and the slide would stutter as it
+    starts.
+    """
+    try:
+        # toga_winforms first: importing it loads pythonnet, which `System` needs
+        from toga_winforms.widgets import canvas as winforms_canvas
+        from System.Drawing import Bitmap, Graphics, GraphicsUnit
+        from System.Drawing.Imaging import PixelFormat
+    except ImportError:  # not running on Windows
+        return
+
+    cls = winforms_canvas.Canvas
+    if getattr(cls, "_buff_cached", False):
+        return
+    redraw = cls.redraw
+
+    def render(self):
+        """Bring this canvas's bitmap up to date; returns it (None if it has no size)."""
+        w, h = self.native.Width, self.native.Height
+        if w <= 0 or h <= 0:
+            return None
+        bmp = getattr(self, "_cache_bmp", None)
+        if bmp is None or getattr(self, "_cache_dirty", True) or self._cache_size != (w, h):
+            new = Bitmap(w, h, PixelFormat.Format32bppPArgb)
+            g = Graphics.FromImage(new)
+            try:
+                g.ScaleTransform(self.dpi_scale, self.dpi_scale)
+                self.interface.root_state._draw(winforms_canvas.Context(self, g))
+            except Exception:
+                new.Dispose()  # keep the old picture rather than a half-drawn one
+                raise
+            finally:
+                g.Dispose()
+            # swap first, dispose after: a failure above must never leave a disposed
+            # bitmap behind (every later paint of this canvas would throw and stay blank)
+            self._cache_bmp, self._cache_size, self._cache_dirty = new, (w, h), False
+            if bmp is not None:
+                bmp.Dispose()
+            bmp = new
+        _pending.pop(self.interface, None)
+        return bmp
+
+    def cached_paint(self, panel, event, *args):
+        bmp = render(self)
+        if bmp is not None:
+            # copy only the part that needs painting (a thin strip while a page slides in)
+            clip = event.ClipRectangle
+            event.Graphics.DrawImage(bmp, clip, clip, GraphicsUnit.Pixel)
+
+    def dirty_redraw(self):
+        self._cache_dirty = True
+        _pending[self.interface] = self
+        _schedule_warm()
+        redraw(self)
+
+    def resize(self, *args):
+        _pending[self.interface] = self  # new size -> the bitmap has to be redone
+        _schedule_warm()
+        return winforms_resize(self, *args)
+
+    winforms_resize = cls.winforms_resize
+    # Event handlers are bound when a canvas is created, so this has to run before any
+    # canvas exists (it does: on import of this module).
+    cls.winforms_paint = cached_paint
+    cls.winforms_resize = resize
+    cls.redraw = dirty_redraw
+    cls._buff_render = render
+    cls._buff_cached = True
+
+
+def _schedule_warm():
+    if not _warming["scheduled"]:
+        _warming["scheduled"] = True
+        asyncio.get_event_loop().call_later(0.05, _warm_step)
+
+
+def _warm_step():
+    """Render one out-of-date bitmap, then come back on the next loop tick."""
+    _warming["scheduled"] = False
+    if _warming["paused"] or not _pending:
+        if _pending:
+            _schedule_warm()
+        return
+    canvas, impl = next(iter(_pending.items()))
+    try:
+        rendered = impl._buff_render() is not None
+    except Exception:  # a canvas that was thrown away mid-way; nothing to draw
+        rendered = False
+    # A canvas with no size yet can't be drawn; its resize puts it back on the list.
+    _pending.pop(canvas, None)
+    if not rendered:
+        impl._cache_dirty = True
+    if _pending:
+        _warming["scheduled"] = True
+        asyncio.get_event_loop().call_soon(_warm_step)
+
+
+def warm_up(container=None):
+    """Bring every canvas bitmap inside `container` up to date now (all pending if None).
+
+    Walks the whole widget tree rather than trusting the pending list, so a canvas that
+    was resized or rebuilt in some way the list missed is still ready before a slide.
+    """
+    if container is None:
+        targets = list(_pending.values())
+    else:
+        targets, stack = [], [container]
+        while stack:
+            node = stack.pop()
+            impl = getattr(node, "_impl", None)
+            if hasattr(impl, "_buff_render"):
+                targets.append(impl)
+            stack.extend(getattr(node, "children", None) or [])
+            content = getattr(node, "content", None)  # ScrollContainer
+            if isinstance(content, toga.Widget):
+                stack.append(content)
+    for impl in targets:
+        try:
+            impl._buff_render()
+        except Exception:
+            _pending.pop(impl.interface, None)
+
+
+def pause_warming(paused):
+    """Hold background rendering (e.g. while a page slides) so it can't steal frames."""
+    _warming["paused"] = paused
+    if not paused and _pending:
+        _schedule_warm()
+
+
+_cache_canvas_paint()
+
+
 def font(size, bold=False):
     return toga.Font(SYSTEM, size, weight=BOLD) if bold else toga.Font(SYSTEM, size)
 
