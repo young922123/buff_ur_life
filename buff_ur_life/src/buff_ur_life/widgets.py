@@ -86,6 +86,8 @@ class Painter:
             self.c.bezier_curve_to(*c1, *c2, *end)
 
     def width(self, text, fnt):
+        if not text:  # toga's WinForms measure_text crashes on ""
+            return 0
         return self.c.measure_text(text, fnt)[0]
 
     def text(self, s, x, y, color, fnt, center=False, right=False, baseline=Baseline.MIDDLE):

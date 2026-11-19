@@ -147,16 +147,29 @@ class BuffUrLife(toga.App):
 
     def build_ui(self):
         """(Re)build every page with the current theme."""
-        self.finish_slide()
+        self.stop_slide()
         self.t = themes.get(self.store.settings["theme"])
         self.status_labels = []
         self.pages = [
             self.build_home(), self.build_schedule(), self.build_add(),
             self.build_mood(), self.build_settings(),
         ]
-        self.scroll = toga.ScrollContainer(
-            horizontal=False, style=Pack(flex=1, background_color=self.t["bg"])
+        # 每一頁有自己的直向捲動區，五頁並排放在一條「軌道」上，只建立、排版一次。
+        # 換頁就是把軌道左右推過去，不用把頁面拆下來重裝（那會讓每次換頁卡一下）。
+        width = getattr(self, "page_width", 0) or self.main_window.size[0] - 16  # first guess
+        self.scrolls = [
+            toga.ScrollContainer(content=page, horizontal=False,
+                                 style=Pack(width=width, background_color=self.t["bg"]))
+            for page in self.pages
+        ]
+        self.pager = toga.ScrollContainer(
+            content=toga.Box(children=self.scrolls,
+                             style=Pack(direction=ROW, background_color=self.t["bg"])),
+            vertical=False, style=Pack(flex=1, background_color=self.t["bg"]),
         )
+        self.page_width = width
+        self.offset = 0  # how far the track is pushed left, in px
+        self.place_track = self.track_mover()
         self.nav = NavBar(self.t, self.page, self.show_page)
         nav_box = toga.Box(children=[self.nav.canvas],
                            style=Pack(direction=COLUMN, margin=(4, 24, 14, 24),
@@ -168,97 +181,96 @@ class BuffUrLife(toga.App):
                                       background_color=self.t["bg"]))
         Drawn.on_swipe = self.swipe_page
         self.main_window.content = toga.Box(
-            children=[self.scroll, pet_box, nav_box],
+            children=[self.pager, pet_box, nav_box],
             style=Pack(direction=COLUMN, background_color=self.t["bg"]),
         )
+        # on_resize fires before toga lays the window out again, so measure a tick later
+        self.main_window.on_resize = lambda window, **kw: self.loop.call_soon(self.fit_pages)
         self.refresh()
-        self.show_page(self.page)
+        self.fit_pages()
+        self.show_page(self.page, animate=False)
+
+    @property
+    def scroll(self):
+        """The current page's scroll container."""
+        return self.scrolls[self.page]
+
+    def fit_pages(self):
+        """Make every page exactly as wide as the window (after a resize, too)."""
+        width = self.pager.layout.content_width
+        if width <= 0:  # not laid out yet (before the window is shown)
+            width = self.main_window.size[0] - 16
+        if width != self.page_width:
+            self.page_width = width
+            for scroll in self.scrolls:
+                scroll.style.width = width
+        self.stop_slide()
 
     def show_page(self, index, animate=True):
         if index == ADD and self.page != ADD and not self.editing:
             self.refresh_add()
-        self.finish_slide()
         old, self.page = self.page, index
         self.nav.select(index)
         if index != old:
             self.desk_pet.run(index - old)
-            if animate and self.scroll.content is self.pages[old]:
-                self.slide_task = asyncio.ensure_future(self.slide(old, index))
-                return
-        self.scroll.content = self.pages[index]
-        self.scroll.vertical_position = 0
+            self.scroll.vertical_position = 0
+        self.stop_slide()
+        if animate and index != old:
+            self.offset = old * self.page_width
+            self.place_track(self.offset)
+            self.slide_task = asyncio.ensure_future(self.slide(self.offset, index * self.page_width))
 
-    # 換頁的滑動動畫：把舊頁和新頁並排放進一條「軌道」，再把軌道往左/右推過去。
+    # 換頁的滑動動畫：把軌道從舊頁的位置推到新頁的位置。
     SLIDE_TIME = 0.3  # s
 
-    async def slide(self, old, new):
-        forward = new > old
-        a, b = (self.pages[old], self.pages[new]) if forward else (self.pages[new], self.pages[old])
-        width = self.pages[old].layout.content_width
-        span = width + a.style.margin_left + a.style.margin_right
-        track = toga.Box(style=Pack(direction=ROW, background_color=self.t["bg"]))
-        self.slide_state = track
-        self.scroll.content = None
-        for page in (a, b):
-            page.style.width = width
-        track.add(a, b)
-        self.scroll.content = track
-        move = self.track_mover(track)
-        move(0 if forward else span)
+    async def slide(self, start_offset, end_offset):
         loop = asyncio.get_running_loop()
         start = loop.time()
         while (k := (loop.time() - start) / self.SLIDE_TIME) < 1:
-            moved = span * (1 - (1 - k) ** 3)  # ease-out: fast start, gentle stop
-            move(moved if forward else span - moved)
+            eased = 1 - (1 - k) ** 3  # ease-out: fast start, gentle stop
+            self.offset = start_offset + (end_offset - start_offset) * eased
+            self.place_track(self.offset)
             await asyncio.sleep(1 / 120)
         self.slide_task = None
-        self.finish_slide()
+        self.stop_slide()
 
-    def track_mover(self, track):
-        """move(offset) shifts the track left by `offset`.
+    def stop_slide(self):
+        """End a running slide right away and snap the track to the current page."""
+        task, self.slide_task = getattr(self, "slide_task", None), None
+        if task is not None:
+            task.cancel()
+        if hasattr(self, "pager"):
+            self.offset = self.page * self.page_width
+            self.place_track(self.offset)
 
-        Re-running the layout for every frame is too slow (whole pages get re-measured),
-        so on Windows the panel that holds the scroll container's widgets is moved
-        directly and the layout is done only once.
+    def track_mover(self):
+        """move(offset) shows the track pushed left by `offset` px.
+
+        On Windows the native panel holding the track is moved directly: it's just a
+        window position change, no layout and no scroll bar. Toga resets the panel
+        whenever it re-lays the pager out, so that hook puts it back in place.
         """
-        impl = self.scroll._impl
+        impl = self.pager._impl
         panel = getattr(impl, "native_content", None)
         if panel is not None and hasattr(panel, "Location"):  # Windows (WinForms)
             from System.Drawing import Point
 
-            impl.native.AutoScroll = False  # no scroll bar for the wide track
-
             def move(offset):
-                width = impl.scale_in(track.layout.width)
-                if panel.Width < width:  # toga crops it to the viewport; show both pages
-                    panel.Width = width
+                impl.native.AutoScroll = False  # no horizontal scroll bar
                 panel.Location = Point(-impl.scale_in(offset), 0)
+
+            refreshed = impl.refreshed
+
+            def keep_place():
+                refreshed()
+                move(self.offset)
+
+            impl.refreshed = keep_place
             return move
 
-        def move(offset):  # other platforms: let the layout do it
-            track.style.margin_left = -round(offset)
+        def move(offset):  # other platforms: scroll the pager
+            self.pager.horizontal_position = offset
         return move
-
-    def finish_slide(self):
-        """End a running slide right away and show the current page normally."""
-        task, self.slide_task = getattr(self, "slide_task", None), None
-        if task is not None:
-            task.cancel()
-        track, self.slide_state = getattr(self, "slide_state", None), None
-        if track is None:
-            return
-        self.scroll.content = None
-        track.clear()
-        for page in self.pages:
-            del page.style.width
-        panel = getattr(self.scroll._impl, "native_content", None)
-        if panel is not None and hasattr(panel, "Location"):
-            from System.Drawing import Point
-
-            panel.Location = Point(0, 0)
-            self.scroll._impl.native.AutoScroll = True
-        self.scroll.content = self.pages[self.page]
-        self.scroll.vertical_position = 0
 
     def swipe_page(self, step):
         """左滑 (step=+1) 到下一頁、右滑 (step=-1) 到上一頁；寵物跟著跑過去。"""
@@ -447,11 +459,18 @@ class BuffUrLife(toga.App):
     def refresh_add(self):
         if self.editing:
             return
+        by_id = {x.id: x for x in self.store.tasks}
+        results = [by_id[i] for i in self.last_new if i in by_id]
+        # Rebuilding the list costs a visible hitch when sliding to this page, so skip it
+        # when nothing on it has changed (same widgets, tasks, warnings and day).
+        key = (id(self.add_body), self.today, tuple(self.plan_warnings),
+               tuple(tuple(x.to_dict().items()) for x in results))
+        if key == getattr(self, "add_key", None):
+            return
+        self.add_key = key
         self.add_body.clear()
         self.add_body.add(self.label("AI 整理結果", 13, color=self.t["sub"], align=CENTER,
                                      margin_top=6))
-        by_id = {x.id: x for x in self.store.tasks}
-        results = [by_id[i] for i in self.last_new if i in by_id]
         if not results:
             self.add_body.add(self.label("把事情丟進上面的框框，按「AI 整理並排程」", 11,
                                          color=self.t["sub"], align=CENTER))
@@ -596,6 +615,7 @@ class BuffUrLife(toga.App):
                                  style=Pack(margin_top=6)))
         self.add_body.clear()
         self.add_body.add(form)
+        self.add_key = None  # the list is gone; rebuild it when the editor closes
         self.show_page(ADD, animate=False)
         self.scroll.vertical_position = self.scroll.max_vertical_position
 
