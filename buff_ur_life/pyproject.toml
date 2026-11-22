@@ -14,6 +14,8 @@ formal_name = "buff_ur_life"
 description = "輕日常 - AI (Claude) brain-dump scheduler with a pet"
 long_description = """More details about the app should go here.
 """
+icon = "icons/buff_ur_life"  # built from resources/Loading畫面.PNG by tools/make_icons.py
+splash_background_color = "#FFFFFF"
 sources = [
     "src/buff_ur_life",
 ]
@@ -22,7 +24,7 @@ test_sources = [
 ]
 
 requires = [
-    "anthropic",
+    "certifi",  # HTTPS certificates for the Claude API call (ai.py), needed on Android
 ]
 test_requires = [
     "pytest",

@@ -4,24 +4,32 @@
 
 import asyncio
 import copy
+import math
 import os
 import random
+import shutil
 import sys
+import time
+import traceback
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
-from . import assets, pet
+from . import android_pet, assets, pet, pet_overlay
 from . import theme as themes
 from .ai import PlanError, apply_plan, make_plan
 from .calendar_view import DayBlock, MonthView
 from .models import PRIORITY_LABEL, Task
 from .scheduler import WEEKDAY_CN, fmt_day, fmt_header, items_on, subtitle
+from .settings_widgets import (
+    AvatarView, ChoiceRow, CirclePicker, ToggleRow, ValueRow, draw_pet, draw_theme,
+)
 from .storage import Store
 from .widgets import (
     ArrowHeader, Drawn, Heading, NavBar, PetView, Pill, RoundButton, DesktopPet, Segmented,
-    TaskCard,
+    Painter, TaskCard, font, pause_warming, warm_up,
 )
 
 HOME, SCHEDULE, ADD, MOOD, SETTINGS = range(5)
@@ -70,6 +78,54 @@ def valid_time(text):
     raise ValueError(f"時間「{text}」看不懂，請用 14:30 這種格式")
 
 
+class PageDragger:
+    """Desktop: drag the pages sideways with the mouse, like a phone's home screen.
+
+    Canvases report press / drag / release (widgets.Drawn); the pointer is read in screen
+    coordinates because the canvas under it moves along with the pages.
+    """
+
+    START = 10  # logical px sideways before a press turns into a page drag
+
+    def __init__(self, app, pointer_x):
+        self.app, self.pointer_x = app, pointer_x
+        self.start, self.active, self.samples = None, False, []
+
+    def down(self):
+        self.start, self.active = self.pointer_x(), False
+        self.samples = [(time.monotonic(), self.start)]
+
+    def drag(self, vertical=0):
+        if self.start is None:
+            return False
+        x = self.pointer_x()
+        self.samples = (self.samples + [(time.monotonic(), x)])[-8:]
+        dx = x - self.start
+        if not self.active:
+            if abs(dx) < self.START or abs(dx) < vertical * 1.2:
+                return False  # still a tap, or scrolling the page up / down
+            self.active = True
+            self.app.begin_page_drag()
+        self.app.drag_pages(dx)
+        return True
+
+    def release(self):
+        if not self.active:
+            return
+        now = time.monotonic()
+        t1, x1 = self.samples[-1]
+        t0, x0 = next(((t, x) for t, x in reversed(self.samples) if t1 - t >= 0.04),
+                      self.samples[0])
+        velocity = (x1 - x0) / (t1 - t0) if t1 > t0 else 0.0
+        if now - t1 > 0.12:
+            velocity = 0.0  # the mouse stopped before it was let go: no flick
+        self.cancel()
+        self.app.settle_pages(velocity, self.app.drag_start_page)
+
+    def cancel(self):
+        self.start, self.active = None, False
+
+
 class BuffUrLife(toga.App):
     def startup(self):
         # BUFF_UR_LIFE_DATA lets you try the app with a separate data file
@@ -92,9 +148,25 @@ class BuffUrLife(toga.App):
         self.main_window = toga.MainWindow(title="輕日常", size=(430, 820))
         self.build_ui()
         self.main_window.show()
+        if self.floating_pet():
+            self.desk_pet.start(shown=self.page != HOME)
         self.loop.create_task(self.reminder_loop())
 
     # ------------------------------------------------------------ helpers
+
+    def make_android_pet(self):
+        """Create the floating Android cat; False (use the pet row instead) if that fails."""
+        try:
+            self.desk_pet = android_pet.AndroidPetOverlay(self, self.t)
+            return True
+        except Exception:
+            traceback.print_exc()
+            return False
+
+    def floating_pet(self):
+        """Is the bottom cat floating over the pages (Windows / Android) rather than a row?"""
+        return isinstance(getattr(self, "desk_pet", None),
+                          (pet_overlay.PetOverlay, android_pet.AndroidPetOverlay))
 
     @property
     def today(self):
@@ -108,14 +180,60 @@ class BuffUrLife(toga.App):
     def mood(self):
         return self.store.moods.get(self.today.isoformat(), "normal")
 
-    def label(self, text, size=12, bold=False, color=None, align=None, **style):
+    def jar_label(self, text):
+        """A memory in the 好情緒罐罐 list (inside a card with 16 px side margins)."""
+        label = toga.Label("", style=Pack(font_size=12, color=self.t["title"],
+                                          background_color=self.t["card"]))
+        self.set_text(label, text, 12, indent=32)
+        return label
+
+    def label(self, text, size=12, bold=False, color=None, align=None, indent=0, **style):
+        """A text label that breaks long text into lines (toga labels don't wrap)."""
+        indent += self._side_margins(style)
         style = dict(font_size=size, color=color or self.t["heading"],
                      background_color=self.t["bg"], **style)
         if bold:
             style["font_weight"] = BOLD
         if align:
             style["text_align"] = align
-        return toga.Label(text, style=Pack(**style))
+        label = toga.Label("", style=Pack(**style))
+        self.set_text(label, text, size, bold, indent)
+        return label
+
+    @staticmethod
+    def _side_margins(style):
+        """Left + right margin given in a Pack style dict."""
+        margin = style.get("margin", 0)
+        if isinstance(margin, (tuple, list)):
+            sides = {4: margin[1] + margin[3] if len(margin) == 4 else 0,
+                     3: 2 * margin[1], 2: 2 * margin[1], 1: 2 * margin[0]}
+            total = sides.get(len(margin), 0)
+        else:
+            total = 2 * (margin or 0)
+        return total + style.get("margin_left", 0) + style.get("margin_right", 0)
+
+    def text_room(self, indent=0):
+        """How wide a line of text can be on a page (page margins, scroll bar, `indent`)."""
+        width = getattr(self, "page_width", 0) or self.main_window.size[0] - 16
+        return max(80, width - 52 - 22 - indent)
+
+    def wrap_text(self, text, size=12, bold=False, indent=0):
+        """`text` with line breaks added so every line fits the page."""
+        if not text:
+            return text or ""
+        measurer = self.__dict__.get("_measurer")
+        if measurer is None:  # an off-screen canvas, only used to measure text
+            measurer = self._measurer = Painter(toga.Canvas())
+        return "\n".join(measurer.wrap(str(text), self.text_room(indent), font(size, bold), 0))
+
+    def set_text(self, label, text, size=12, bold=False, indent=0):
+        """Set a label's text broken into lines that fit; re-wrapped if the window resizes."""
+        label.text = self.wrap_text(text, size, bold, indent)
+        self.__dict__.setdefault("_wrapped", {})[id(label)] = (label, text, size, bold, indent)
+
+    def rewrap_labels(self):
+        for label, text, size, bold, indent in list(self.__dict__.get("_wrapped", {}).values()):
+            label.text = self.wrap_text(text, size, bold, indent)
 
     def column(self, gap=12, **style):
         return toga.Box(style=Pack(direction=COLUMN, gap=gap, background_color=self.t["bg"],
@@ -134,6 +252,32 @@ class BuffUrLife(toga.App):
         return Pack(background_color=self.t["input_bg"], color=self.t["input_text"],
                     font_size=12, **style)
 
+    @staticmethod
+    def hide_scroll_bars(scroll):
+        """Phone (Android): no scroll bars on the pages — they still scroll by finger.
+
+        Toga's Android ScrollContainer is a native ScrollView holding a
+        HorizontalScrollView; both draw their own bar. Other platforms are left alone.
+        """
+        impl = scroll._impl
+        for name in ("vScrollView", "hScrollView"):
+            view = getattr(impl, name, None)
+            if view is not None:
+                view.setVerticalScrollBarEnabled(False)
+                view.setHorizontalScrollBarEnabled(False)
+
+    CAT_ROOM = 110  # px of blank space under each page for the floating cat to sit in
+
+    def with_cat_room(self, page, index):
+        """`page` with blank space at the bottom, so the floating cat (which stands on the
+        nav bar, over the page) never covers the last items: they can scroll up above it.
+        Not on the home page (no cat there) or where the cat has its own row."""
+        if index == HOME or not (pet_overlay.supported(self) or android_pet.supported(self)):
+            return page
+        return toga.Box(children=[page, toga.Box(style=Pack(height=self.CAT_ROOM,
+                                                            background_color=self.t["bg"]))],
+                        style=Pack(direction=COLUMN, background_color=self.t["bg"]))
+
     def page_box(self):
         return self.column(gap=14, margin=(28, 26, 12, 26))
 
@@ -147,51 +291,339 @@ class BuffUrLife(toga.App):
 
     def status(self, text):
         for lbl in self.status_labels:
-            lbl.text = text
+            self.set_text(lbl, text, 11)
 
     # ------------------------------------------------------------ layout
 
     def build_ui(self):
         """(Re)build every page with the current theme."""
+        self.stop_slide()
         pet_view = getattr(self, "pet_view", None)
         if pet_view is not None:
             pet_view.stop_animation()
         self.t = themes.get(self.store.settings["theme"])
         self.status_labels = []
+        self._wrapped = {}  # labels to re-wrap when the page width changes
         self.pages = [
             self.build_home(), self.build_schedule(), self.build_add(),
             self.build_mood(), self.build_settings(),
         ]
-        self.scroll = toga.ScrollContainer(
-            horizontal=False, style=Pack(flex=1, background_color=self.t["bg"])
+        # 每一頁有自己的直向捲動區，五頁並排放在一條「軌道」上，只建立、排版一次。
+        # 換頁就是把軌道左右推過去（滑動動畫），不用把頁面拆下來重裝。
+        width = getattr(self, "page_width", 0) or self.main_window.size[0] - 16  # first guess
+        self.scrolls = [
+            toga.ScrollContainer(content=self.with_cat_room(page, i), horizontal=False,
+                                 style=Pack(width=width, background_color=self.t["bg"]))
+            for i, page in enumerate(self.pages)
+        ]
+        self.pager = toga.ScrollContainer(
+            content=toga.Box(children=self.scrolls,
+                             style=Pack(direction=ROW, background_color=self.t["bg"])),
+            vertical=False, style=Pack(flex=1, background_color=self.t["bg"]),
         )
+        self.page_width = width
+        self.offset = 0  # how far the track is pushed left, in px
+        self.place_track = self.track_mover()
+        for scroll in [*self.scrolls, self.pager]:
+            self.hide_scroll_bars(scroll)
         self.nav = NavBar(self.t, self.page, self.show_page)
         nav_box = toga.Box(children=[self.nav.canvas],
                            style=Pack(direction=COLUMN, margin=(4, 24, 14, 24),
                                       background_color=self.t["bg"]))
-        # 左下角的桌面寵物，在導覽列正上方；換頁時原地跑一下
-        self.desk_pet = DesktopPet(self.t)
-        pet_box = toga.Box(children=[self.desk_pet.canvas],
-                           style=Pack(direction=ROW, margin=(0, 24, 0, 24),
-                                      background_color=self.t["bg"]))
+        rows = [self.pager, nav_box]
+        # 左下角的桌面寵物，換頁時原地跑一下。Windows 上牠浮在頁面上、站在導覽列上緣，
+        # 不另外佔一列（不會擋住行程）；主頁不顯示，離開主頁時由主頁的大貓變身過去。
+        # 其他平台沒辦法疊放元件，就放在導覽列正上方的一列。
+        if pet_overlay.supported(self):
+            if self.floating_pet():
+                self.desk_pet.stop_transform()
+                self.desk_pet.set_theme(self.t)
+            else:
+                self.desk_pet = pet_overlay.PetOverlay(self, self.t)
+        elif android_pet.supported(self) and self.floating_pet():
+            self.desk_pet.stop_transform()
+            self.desk_pet.set_theme(self.t)
+        elif android_pet.supported(self) and self.make_android_pet():
+            pass  # Android: native views on top of the layout
+        else:
+            self.desk_pet = DesktopPet(self.t)
+            rows.insert(1, toga.Box(children=[self.desk_pet.canvas],
+                                    style=Pack(direction=ROW, margin=(0, 24, 0, 24),
+                                               background_color=self.t["bg"])))
+        self.desk_pet.RUN_TIME = self.RUN_TIME
         Drawn.on_swipe = self.swipe_page
         self.main_window.content = toga.Box(
-            children=[self.scroll, pet_box, nav_box],
-            style=Pack(direction=COLUMN, background_color=self.t["bg"]),
+            children=rows, style=Pack(direction=COLUMN, background_color=self.t["bg"]),
         )
+        if self.floating_pet():
+            self.desk_pet.attach(self.nav.canvas, self.pet_view)
+        # on_resize fires before toga lays the window out again, so measure a tick later
+        self.main_window.on_resize = lambda window, **kw: self.loop.call_soon(self.fit_pages)
         self.refresh()
-        self.show_page(self.page)
+        self.fit_pages(force=True)  # put the new track on the current page
+        self.show_page(self.page, animate=False)
 
-    def show_page(self, index):
-        if index == ADD and self.page != ADD and not self.editing:
-            self.refresh_add()
-        old = self.page
-        self.page = index
+    @property
+    def scroll(self):
+        """The current page's scroll container."""
+        return self.scrolls[self.page]
+
+    def fit_pages(self, force=False):
+        """Make every page exactly as wide as the window (after a resize, too)."""
+        width = self.pager.layout.content_width
+        if width <= 0:  # not laid out yet (before the window is shown)
+            width = self.main_window.size[0] - 16
+        # Only a real width change re-places the pages. Android reports *every* layout
+        # pass as a resize (e.g. when the floating cat appears); snapping then cancelled
+        # the running page slide, so pages jumped instead of sliding.
+        if width != self.page_width:
+            self.page_width = width
+            for scroll in self.scrolls:
+                scroll.style.width = width
+            self.rewrap_labels()
+            force = True
+        if force:
+            self.stop_slide()
+
+    def show_page(self, index, animate=True):
+        if index == ADD and self.page != ADD and not self.editing_in(ADD):
+            # only rebuild when something changed: rebuilding right before the slide
+            # stalled it so long that the page appeared without the animation
+            self.refresh_add(force=False)
+        # Start from wherever the track really is (mid-slide, or where a finger left it on
+        # touch screens), and stop any running slide there without snapping back first.
+        start = self.current_offset()
+        self.stop_slide(snap=False)
+        old, self.page = self.page, index
         self.nav.select(index)
         if index != old:
-            self.desk_pet.run(index - old)
-        self.scroll.content = self.pages[index]
-        self.scroll.vertical_position = 0
+            if self.floating_pet():
+                # home page moves this far during the slide (for the cat to land on it)
+                shift = start - index * self.page_width if index == HOME else 0
+                self.desk_pet.page_changed(old == HOME, index == HOME, index - old, shift)
+            else:
+                self.desk_pet.run(index - old)
+            self.scroll.vertical_position = 0
+        target = index * self.page_width
+        if animate and (index != old or abs(start - target) > 1):
+            # Draw everything the slide will uncover before it starts moving, so the
+            # first frames don't stutter while the incoming page is drawn.
+            for i in range(min(old, index), max(old, index) + 1):
+                warm_up(self.scrolls[i])
+            warm_up(self.nav.canvas)
+            pause_warming(True)
+            self.slide_task = asyncio.ensure_future(self.slide(start, target))
+        else:
+            self.stop_slide()  # no animation: just show the page
+
+    # 換頁的滑動動畫：把軌道從舊頁的位置推到新頁的位置。
+    SLIDE_TIME = 0.3  # s
+    MAX_STEP = 1 / 30  # s: the most one frame may advance the slide
+    RUN_TIME = 0.75  # s for the bottom cat's run between pages (the GIF's own pace is 0.96 s)
+
+    async def slide(self, start_offset, end_offset):
+        loop = asyncio.get_running_loop()
+        # Windows wakes sleeping code only every ~15.6 ms by default, so frames came at 16
+        # or 31 ms at random (judder). Ask for 1 ms timer resolution just while sliding.
+        winmm = getattr(getattr(__import__("ctypes"), "windll", None), "winmm", None)
+        if winmm is not None:
+            winmm.timeBeginPeriod(1)
+        try:
+            # Count time frame by frame, at most MAX_STEP per frame: if one frame is slow
+            # (a page drawn for the first time), the slide carries on from where it was
+            # instead of jumping ahead -- or straight to the end, skipping the animation.
+            elapsed, last = 0.0, loop.time()
+            while (k := elapsed / self.SLIDE_TIME) < 1:
+                eased = (1 - math.cos(math.pi * k)) / 2  # ease-in-out: no jolt at the start
+                self.offset = start_offset + (end_offset - start_offset) * eased
+                self.place_track(self.offset)
+                await asyncio.sleep(1 / 120)
+                now = loop.time()
+                elapsed += min(now - last, self.MAX_STEP)
+                last = now
+        finally:
+            if winmm is not None:
+                winmm.timeEndPeriod(1)
+        self.slide_task = None
+        self.stop_slide()
+
+    def stop_slide(self, snap=True):
+        """End a running slide right away and (snap=True) put the track on the current page."""
+        task, self.slide_task = getattr(self, "slide_task", None), None
+        if task is not None:
+            task.cancel()
+        pause_warming(False)
+        if snap and hasattr(self, "pager"):
+            self.offset = self.page * self.page_width
+            self.place_track(self.offset)
+
+    def track_mover(self):
+        """move(offset) shows the track pushed left by `offset` px.
+
+        On Windows the native panel holding the track is moved directly: it's just a
+        window position change, no layout and no scroll bar. Toga resets the panel
+        whenever it re-lays the pager out, so that hook puts it back in place.
+        """
+        impl = self.pager._impl
+        panel = getattr(impl, "native_content", None)
+        if panel is not None and hasattr(panel, "Location"):  # Windows (WinForms)
+            from System.Drawing import Point
+
+            def move(offset):
+                if impl.native.AutoScroll:
+                    impl.native.AutoScroll = False  # no horizontal scroll bar
+                x = -impl.scale_in(offset)
+                if panel.Location.X != x or panel.Location.Y != 0:
+                    panel.Location = Point(x, 0)
+                    panel.Update()  # paint what just slid into view now, not frames later
+
+            refreshed = impl.refreshed
+
+            def keep_place():
+                refreshed()
+                move(self.offset)
+
+            impl.refreshed = keep_place
+            from System.Windows.Forms import Cursor
+
+            Drawn.page_dragger = PageDragger(self, lambda: impl.scale_out(Cursor.Position.X))
+            return move
+
+        # Other platforms: the pager is a real horizontal scroll area a finger can drag.
+        # Android gets proper paging from its touch events; elsewhere, snap to a page once
+        # scrolling settles.
+        self.free_scroll = True
+        Drawn.page_dragger = None
+        if not self.install_touch_paging():
+            self.pager.on_scroll = self.on_pager_scroll
+
+        def move(offset):
+            self.pager.horizontal_position = offset
+        return move
+
+    def current_offset(self):
+        """Where the track is now (on touch screens the finger may have moved it)."""
+        if getattr(self, "free_scroll", False):
+            return self.pager.horizontal_position
+        return self.offset
+
+    SNAP_DELAY = 0.25  # s without scrolling before the pages snap into place
+    SNAP_SHARE = 0.25  # drag this much of a page width to go to the next / previous page
+
+    def on_pager_scroll(self, widget, **kwargs):
+        if getattr(self, "slide_task", None) is None:  # our own slides scroll it too
+            self.debounce("snap", self.SNAP_DELAY, self.snap_to_page)
+
+    def snap_to_page(self):
+        """Touch screens: finish a drag between pages as a proper page change."""
+        if getattr(self, "slide_task", None) is not None or not self.page_width:
+            return
+        moved = self.pager.horizontal_position / self.page_width - self.page  # in pages
+        if abs(moved) < 0.01:
+            return  # already in place (e.g. the scroll event from our own snap)
+        if moved > self.SNAP_SHARE:
+            index = self.page + max(1, round(moved))
+        elif moved < -self.SNAP_SHARE:
+            index = self.page + min(-1, round(moved))
+        else:
+            index = self.page  # small drag: slide back
+        self.show_page(max(0, min(len(self.pages) - 1, index)))
+
+    FLING = 250  # logical px/s: letting go at least this fast turns the page that way
+    TURN_SHARE = 0.1  # ...or dragging this much of a page width (like a phone's home screen)
+
+    def settle_pages(self, velocity, start_page):
+        """A drag between pages ended: glide to a page, like a phone's home screen.
+
+        velocity: px/s of the finger / pointer when let go (+ = moving right, i.e.
+        towards the previous page). A flick turns one page in its direction; otherwise
+        even a short drag (TURN_SHARE of a page) turns to the page it was dragged towards.
+        """
+        if not self.page_width:
+            return
+        moved = self.current_offset() / self.page_width - start_page  # in pages, + = next
+        if velocity <= -self.FLING:
+            index = start_page + max(1, round(moved))
+        elif velocity >= self.FLING:
+            index = start_page + min(-1, round(moved))
+        elif moved >= self.TURN_SHARE:
+            index = start_page + max(1, round(moved))
+        elif moved <= -self.TURN_SHARE:
+            index = start_page + min(-1, round(moved))
+        else:
+            index = start_page  # barely moved: slide back
+        self.show_page(max(0, min(len(self.pages) - 1, index)))
+
+    def begin_page_drag(self):
+        self.drag_from = self.current_offset()
+        self.drag_start_page = self.page
+        self.stop_slide(snap=False)
+        for i in (self.page - 1, self.page + 1):  # the neighbours slide into view
+            if 0 <= i < len(self.scrolls):
+                warm_up(self.scrolls[i])
+
+    def drag_pages(self, dx):
+        """Move the pages with the pointer (dx px since the press); stiff past the ends."""
+        last = (len(self.pages) - 1) * self.page_width
+        offset = self.drag_from - dx
+        if offset < 0:
+            offset /= 3
+        elif offset > last:
+            offset = last + (offset - last) / 3
+        self.offset = offset
+        self.place_track(offset)
+
+    def install_touch_paging(self):
+        """Android: the pages follow the finger natively; when it lifts, settle on a page
+        (by flick speed) instead of letting the scroll view coast and stop anywhere."""
+        impl = self.pager._impl
+        hsv = getattr(impl, "hScrollView", None)
+        if hsv is None:
+            return False
+        from android.view import MotionEvent, VelocityTracker, View
+        from java import dynamic_proxy
+
+        app = self
+
+        class PagerTouch(dynamic_proxy(View.OnTouchListener)):
+            def __init__(self):
+                super().__init__()
+                self.tracker, self.start_page = None, 0
+
+            def onTouch(self, view, event):
+                action = event.getActionMasked()
+                # A swipe that starts on a card / canvas never shows us its DOWN: the
+                # scroll view only takes the touch over (intercepts) once the finger has
+                # moved sideways. So start tracking on whichever event comes first.
+                if action == MotionEvent.ACTION_DOWN or self.tracker is None:
+                    if self.tracker is not None:
+                        self.tracker.recycle()
+                    self.tracker = VelocityTracker.obtain()
+                    self.start_page = app.page
+                    app.stop_slide(snap=False)  # catch the pages mid-slide
+                if self.tracker is not None:
+                    self.tracker.addMovement(event)
+                if action not in (MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL):
+                    view.onTouchEvent(event)  # the pages follow the finger
+                    return True
+                # Finger lifted: end the native drag as a *cancel*, so the scroll view
+                # doesn't start its own fling (that coasting is what stopped between pages)
+                ended = MotionEvent.obtain(event)
+                ended.setAction(MotionEvent.ACTION_CANCEL)
+                view.onTouchEvent(ended)
+                ended.recycle()
+                velocity = 0.0
+                if self.tracker is not None:
+                    self.tracker.computeCurrentVelocity(1000)
+                    velocity = impl.scale_out(self.tracker.getXVelocity())
+                    self.tracker.recycle()
+                    self.tracker = None
+                app.settle_pages(velocity, self.start_page)
+                return True
+
+        self._pager_touch = PagerTouch()  # keep a reference: Java only holds a weak one
+        hsv.setOnTouchListener(self._pager_touch)
+        return True
 
     def swipe_page(self, step):
         """左滑 (step=+1) 到下一頁、右滑 (step=-1) 到上一頁；寵物跟著跑過去。"""
@@ -215,9 +647,12 @@ class BuffUrLife(toga.App):
         self.pet_view = PetView(self.t, s["pet"], "")
         pat = Pill(self.t, "摸摸", height=38, size=13, bold=False, width=112,
                    bg=self.t["accent"], fg=self.t["accent_text"], on_press=lambda w: self.on_pat())
+        # 今天的固定行程（上課、考試…）排在上面，往下捲是今天要做的任務
+        self.home_fixed_list = self.column(gap=8)
         self.home_list = self.column(gap=8)
         self.home_cards = []
         page.add(self.date_pill.canvas, self.pet_view.canvas, self.centered(pat.canvas),
+                 Heading(self.t, "今日行程").canvas, self.home_fixed_list,
                  Heading(self.t, "今日任務").canvas, self.home_list)
         return page
 
@@ -245,16 +680,19 @@ class BuffUrLife(toga.App):
                 card.redraw()
             return
 
+        self.home_fixed_list.clear()
         self.home_list.clear()
         self.home_cards = []
-        if not items:
-            self.home_list.add(self.label("今天沒有任務，好好休息 ☕", 12, color=self.t["sub"],
-                                          align=CENTER, margin_top=8))
-        for task in items:
-            card = TaskCard(self.t, task, subtitle(task, self.today),
-                            on_check=self.on_home_toggle, on_open=self.open_editor)
-            self.home_cards.append(card)
-            self.home_list.add(card.canvas)
+        fixed = [x for x in items if x.kind == "fixed"]  # items_on already sorts by time
+        for box, tasks, empty in ((self.home_fixed_list, fixed, "今天沒有固定行程"),
+                                  (self.home_list, flex, "今天沒有任務，好好休息 ☕")):
+            if not tasks:
+                box.add(self.label(empty, 12, color=self.t["sub"], align=CENTER, margin_top=4))
+            for task in tasks:
+                card = TaskCard(self.t, task, subtitle(task, self.today),
+                                on_check=self.on_home_toggle, on_open=self.open_editor)
+                self.home_cards.append(card)
+                box.add(card.canvas)
 
     def on_pat(self):
         self.store.affection += 1
@@ -321,9 +759,8 @@ class BuffUrLife(toga.App):
                           self.centered(replan.canvas), week_status)
 
         # 月計劃
-        self.month_view = MonthView(
-            self.t, lambda: self.store.tasks, lambda d: self.refresh_agenda(), self.open_editor
-        )
+        # tapping a day (or one of its chips) shows that day under the calendar
+        self.month_view = MonthView(self.t, lambda: self.store.tasks, self.on_month_select)
         self.month_header = ArrowHeader(self.t, self.month_view.title,
                                         lambda: self.shift_month(-1), lambda: self.shift_month(1))
         self.agenda = self.column(gap=6)
@@ -333,6 +770,8 @@ class BuffUrLife(toga.App):
         return page
 
     def on_schedule_tab(self, index):
+        if self.editing_in(SCHEDULE):  # switching tabs leaves the editor (unsaved)
+            self.editing, self.editor_host = None, ADD
         self.schedule_tab = index
         self.refresh_schedule()
         self.scroll.vertical_position = 0
@@ -346,6 +785,8 @@ class BuffUrLife(toga.App):
         self.month_header.set_text(self.month_view.title)
 
     def refresh_schedule(self):
+        if self.editing_in(SCHEDULE):
+            return  # the editor is showing here; rebuilt when it closes
         self.schedule_body.clear()
         if self.schedule_tab == 0:
             self.schedule_body.add(self.week_box)
@@ -365,7 +806,7 @@ class BuffUrLife(toga.App):
         for i in range(7):
             day = self.week_start + timedelta(days=i)
             block = DayBlock(self.t, day, self.store.tasks, self.on_toggle, self.open_editor,
-                             last=i == 6)
+                             last=i == 6, on_add=lambda d: self.open_editor(None, day=d))
             self.day_blocks.append(block)
             self.week_days.add(block.canvas)
 
@@ -385,19 +826,31 @@ class BuffUrLife(toga.App):
                 self.unscheduled_cards.append(card)
                 self.week_unscheduled.add(card.canvas)
 
+    def on_month_select(self, day):
+        self.refresh_agenda()
+        # bring the day into view (on a phone it's below the calendar); after the layout
+        self.loop.call_later(0.05, self.reveal, self.agenda)
+
+    def reveal(self, widget, room=160):
+        """Scroll the schedule page so the top of `widget` (and `room` px of it) shows."""
+        scroll = self.scrolls[SCHEDULE]
+        try:
+            top = widget.layout.absolute_content_top - scroll.content.layout.absolute_content_top
+            seen = scroll.layout.content_height
+            now = scroll.vertical_position
+            if top + room > now + seen or top < now:
+                scroll.vertical_position = max(0, min(top - 8, scroll.max_vertical_position))
+        except Exception:
+            pass  # not laid out yet: leave the scroll alone
+
     def refresh_agenda(self):
+        """The selected day of the 月計劃, shown like a day of the 週計劃 (all its items)."""
         day = self.month_view.selected
         self.agenda.clear()
-        self.agenda_cards = []
-        self.agenda.add(self.label(fmt_day(day), 14, bold=True, margin_top=4))
-        items = items_on(self.store.tasks, day)
-        if not items:
-            self.agenda.add(self.label("這天沒有行程 ☕", 12, color=self.t["sub"]))
-        for task in items:
-            card = TaskCard(self.t, task, subtitle(task, self.today),
-                            on_check=self.on_toggle, on_open=self.open_editor)
-            self.agenda_cards.append(card)
-            self.agenda.add(card.canvas)
+        block = DayBlock(self.t, day, self.store.tasks, self.on_toggle, self.open_editor,
+                         last=True, on_add=lambda d: self.open_editor(None, day=d), detail=True)
+        self.agenda_cards = [block]
+        self.agenda.add(block.canvas)
 
     # ------------------------------------------------------------ 新增
 
@@ -422,9 +875,23 @@ class BuffUrLife(toga.App):
         )
         return page
 
-    def refresh_add(self):
-        if self.editing:
+    def add_page_state(self):
+        """Everything the 新增 page's results list shows (to skip needless rebuilds)."""
+        shown = [x for x in self.store.tasks if x.id in self.last_new]
+        try:
+            return repr((self.pending_plan, self.pending_existing_tasks,
+                         sorted(self.pending_existing_ids), self.last_new, shown,
+                         self.plan_warnings, self.today))
+        except Exception:
+            return None  # can't tell: always rebuild
+
+    def refresh_add(self, force=True):
+        if self.editing_in(ADD):
             return
+        state = self.add_page_state()
+        if not force and state is not None and state == getattr(self, "_add_state", None):
+            return
+        self._add_state = state
         self.add_body.clear()
         is_pending = self.pending_plan is not None
         heading = "AI 整理草稿（尚未加入行程）" if is_pending else "AI 整理結果"
@@ -623,11 +1090,17 @@ class BuffUrLife(toga.App):
 
     # ------------------------------------------------------------ 編輯任務
 
-    def open_editor(self, task):
-        """Edit a task (or create one when `task` is None) on the 新增 page."""
+    def open_editor(self, task, day=None):
+        """Edit a task (or create one when `task` is None) on the 新增 page.
+
+        `day` pre-fills the date of a new task — used by the + on each day of the 週計劃
+        and by 「新增這天的行程」 under the 月計劃, so you can plan a day yourself.
+        """
         is_new = task is None
-        task = task or Task(title="")
+        task = task or Task(title="", day=day.isoformat() if day else None)
         self.editing = (task, is_new)
+        # go back to where the editor was opened from once it's saved / cancelled
+        self.editor_return = self.page if self.page != ADD else None
         t = self.t
         self.ed_title = toga.TextInput(value=task.title, placeholder="要做什麼？",
                                        style=self.input_style())
@@ -658,7 +1131,10 @@ class BuffUrLife(toga.App):
 
         form = self.column(gap=8)
         form.add(
-            self.label("新增任務" if is_new else "編輯任務", 15, bold=True, margin_top=6),
+            self.label(("新增任務" if not day else f"新增 {fmt_day(day)} 的任務 / 行程")
+                       if is_new else "編輯任務", 15, bold=True, margin_top=6),
+            *([self.label("「類型」選彈性任務（自己排好的待辦）或固定行程（上課、考試…）", 10,
+                          color=t["sub"])] if is_new and day else []),
             self.label("標題", 11, color=t["sub"]), self.ed_title,
             self.label("類型", 11, color=t["sub"]), self.ed_kind,
             self.label("重要程度", 11, color=t["sub"]), self.ed_priority,
@@ -678,14 +1154,54 @@ class BuffUrLife(toga.App):
             form.add(toga.Button("刪除這個項目",
                                  on_press=lambda w: asyncio.ensure_future(self.delete_editing()),
                                  style=Pack(margin_top=6)))
+        if self.page == SCHEDULE:
+            # Opened from the 週計劃 / 月計劃: edit right here instead of jumping to 新增.
+            self.editor_host, self.editor_return = SCHEDULE, None
+            self.editor_scroll = self.scrolls[SCHEDULE].vertical_position
+            self.schedule_body.clear()
+            self.schedule_body.add(form)
+            self.scrolls[SCHEDULE].vertical_position = 0
+            return
+        self.editor_host = ADD
         self.add_body.clear()
         self.add_body.add(form)
+        self._add_state = None  # the results list is gone: rebuild it next time
         self.show_page(ADD)
         self.scroll.vertical_position = self.scroll.max_vertical_position
 
     def close_editor(self, widget=None):
         self.editing = None
-        self.refresh_add()
+        self.finish_editor()
+
+    def editing_in(self, host):
+        """Is the task editor open on page `host` (ADD or SCHEDULE)?"""
+        return bool(self.editing) and getattr(self, "editor_host", ADD) == host
+
+    def finish_editor(self, refreshed=False):
+        """The editor closed (self.editing is None): put its page back as it was.
+
+        refreshed: the app has just rebuilt every page (after a save / delete).
+        """
+        if getattr(self, "editor_host", ADD) == SCHEDULE:
+            self.editor_host = ADD
+            if not refreshed:
+                self.refresh_schedule()
+            back = getattr(self, "editor_scroll", 0)
+            scroll = self.scrolls[SCHEDULE]
+
+            def restore():  # once the rebuilt page has been laid out
+                scroll.vertical_position = min(back, scroll.max_vertical_position)
+            self.loop.call_later(0.05, restore)
+            return
+        if not refreshed:
+            self.refresh_add()
+        self.leave_editor()
+
+    def leave_editor(self):
+        """Back to the page the editor was opened from (if it wasn't the 新增 page)."""
+        back, self.editor_return = getattr(self, "editor_return", None), None
+        if back is not None and self.page == ADD:
+            self.show_page(back)
 
     def _is_pending_existing_task(self, task):
         return task.id in self.pending_existing_ids
@@ -720,7 +1236,7 @@ class BuffUrLife(toga.App):
         task.pinned = kind == "flex" and day is not None  # 你自己指定的時間，AI 不會再移動
         if self._is_pending_task(task):
             self.editing = None
-            self.refresh_add()
+            self.finish_editor()
             return
         if is_new:
             self.store.tasks.append(task)
@@ -728,6 +1244,7 @@ class BuffUrLife(toga.App):
         self.store.save()
         self.editing = None
         self.refresh()
+        self.finish_editor(refreshed=True)
         if task.kind == "flex" and not task.day:
             await self.run_ai("")  # 沒指定時間的新任務：請 AI 找空檔
 
@@ -741,17 +1258,18 @@ class BuffUrLife(toga.App):
                     draft for draft in self.pending_plan.new_tasks if draft.id != task.id
                 ]
                 self.editing = None
-                self.refresh_add()
+                self.finish_editor()
                 return
             if self._is_pending_existing_task(task):
                 self.editing = None
                 self.pending_existing_ids.discard(task.id)
-                self.refresh_add()
+                self.finish_editor()
                 return
             self.store.remove(task.id)
             self.store.save()
             self.editing = None
             self.refresh()
+            self.finish_editor(refreshed=True)
 
     # ------------------------------------------------------------ 情緒
 
@@ -774,12 +1292,13 @@ class BuffUrLife(toga.App):
 
     def on_mood_tab(self, index):
         self.mood_tab = index
-        self.mood_reply.text = ""
+        self.set_text(self.mood_reply, "")
         self.refresh_mood()
 
     def refresh_mood(self):
         good = self.mood_tab == 0
-        self.mood_prompt.text = "今天發生了什麼有趣的事?" if good else "有什麼不愉快的事情嗎?"
+        self.set_text(self.mood_prompt, "今天發生了什麼有趣的事?" if good else "有什麼不愉快的事情嗎?",
+                      17, bold=True, indent=4)
         # (Canvas text can't draw color emoji like 🫙 on Windows, so plain text here)
         self.mood_button.set_text("放進罐罐" if good else "揉一揉丟掉")
         self.mood_body.clear()
@@ -801,8 +1320,7 @@ class BuffUrLife(toga.App):
                 children=[
                     toga.Label(fmt_day(item["day"]), style=Pack(
                         font_size=10, color=self.t["sub"], background_color=self.t["card"])),
-                    toga.Label(item["text"], style=Pack(
-                        font_size=12, color=self.t["title"], background_color=self.t["card"])),
+                    self.jar_label(item["text"]),
                 ],
                 style=Pack(direction=COLUMN, gap=4, margin=(10, 16),
                            background_color=self.t["card"]),
@@ -820,10 +1338,12 @@ class BuffUrLife(toga.App):
             if self.mood == "tired":
                 self.store.moods[self.today.isoformat()] = "normal"
             self.store.save()
-            self.mood_reply.text = f"{self.store.settings['pet_name']}：{pet.emotion_reply(pet_type, True)}"
+            self.set_text(self.mood_reply,
+                          f"{self.store.settings['pet_name']}：{pet.emotion_reply(pet_type, True)}")
             self.refresh_mood()
             return
-        self.mood_reply.text = f"{self.store.settings['pet_name']}：{pet.emotion_reply(pet_type, False)}"
+        self.set_text(self.mood_reply,
+                      f"{self.store.settings['pet_name']}：{pet.emotion_reply(pet_type, False)}")
         if self.mood != "tired" and await self.main_window.dialog(toga.QuestionDialog(
             "今天輕鬆一點？", "要不要請 AI 把今天的任務減量，其他的往後挪？"
         )):
@@ -838,105 +1358,222 @@ class BuffUrLife(toga.App):
     # ------------------------------------------------------------ 設定
 
     def build_settings(self):
+        """設定頁（設計稿第 25、26 頁）。改了就自動儲存；API key 例外，要按它自己的「儲存」。"""
         t, s = self.t, self.store.settings
         page = self.page_box()
+        page.style.gap = 10
 
-        def section(title):
-            return Pill(t, title, height=40, size=15, width=200, align="left",
-                        bg=t["nav"] if not t.get("dark") else t["card"],
-                        fg=t["title"] if t.get("dark") else "#111111").canvas
+        def heading(text):
+            return self.label(text, 13, color=t["heading"], margin=(10, 0, 0, 14))
 
-        def field(text, widget):
-            return toga.Box(
-                children=[self.label(text, 12, margin_top=6, width=130), widget],
-                style=Pack(direction=ROW, gap=8, background_color=t["bg"], margin_left=12),
-            )
+        self.set_status = self.label("改了就會自動儲存", 10, color=t["sub"], align=CENTER)
+        self.avatar_view = AvatarView(t, self.avatar_image(),
+                                      lambda: asyncio.ensure_future(self.on_pick_avatar()))
+        pets = assets.available_pets(t.get("dark"))
+        pet_picker = CirclePicker(t, pets, s["pet"] if s["pet"] in pets else pets[0],
+                                  lambda v: self.set_setting("pet", v), draw_pet(t, s["pet"]))
+        theme_picker = CirclePicker(t, list(themes.THEMES), s["theme"],
+                                    lambda v: self.set_setting("theme", v), draw_theme(themes))
 
-        self.set_pet = toga.Selection(
-            items=(pets := assets.available_pets(t.get("dark"))),
-            value=s["pet"] if s["pet"] in pets else pets[0],
-            style=Pack(flex=1))
-        self.set_name = toga.TextInput(value=s["pet_name"], style=self.input_style(flex=1))
-        self.set_max = toga.Selection(items=["1", "2", "3", "4", "5"], value=str(s["max_daily"]),
-                                      style=Pack(flex=1))
-        self.set_minutes = toga.NumberInput(min=30, max=720, step=15, value=int(s["day_minutes"]),
-                                            style=Pack(flex=1))
-        self.set_start = toga.NumberInput(min=0, max=23, value=int(s["day_start"]),
-                                          style=Pack(flex=1))
-        self.set_end = toga.NumberInput(min=1, max=24, value=int(s["day_end"]), style=Pack(flex=1))
-        self.set_remind = toga.Switch("每天提醒我看今日任務", value=bool(s["remind_on"]),
-                                      style=Pack(color=t["heading"], background_color=t["bg"],
-                                                 margin_left=12))
-        self.set_remind_time = toga.TextInput(value=s["remind_time"], placeholder="21:00",
-                                              style=self.input_style(flex=1))
-        self.set_theme = toga.Selection(items=list(themes.THEMES), value=s["theme"],
-                                        style=Pack(flex=1))
-        self.set_key = toga.PasswordInput(value=s.get("api_key", ""),
-                                          placeholder="sk-ant-…（空白 = 用 ANTHROPIC_API_KEY）",
-                                          style=self.input_style(flex=1))
+        minutes = sorted({60, 90, 120, 150, 180, 240, 300, 360, 480, 600, int(s["day_minutes"])})
+        self.set_rows = {
+            "max_daily": ChoiceRow(t, "每天最多幾件事", [1, 2, 3, 4, 5], int(s["max_daily"]),
+                                   lambda v: self.set_setting("max_daily", v),
+                                   lambda v: f"{v} 件"),
+            "day_minutes": ChoiceRow(t, "每天可用多少時間", minutes, int(s["day_minutes"]),
+                                     lambda v: self.set_setting("day_minutes", v),
+                                     lambda v: f"{v} 分鐘"),
+            "day_start": ChoiceRow(t, "一天從幾點開始", list(range(0, 24)), int(s["day_start"]),
+                                   lambda v: self.set_setting("day_start", v),
+                                   lambda v: f"{v}:00"),
+            "day_end": ChoiceRow(t, "到幾點結束", list(range(1, 25)), int(s["day_end"]),
+                                 lambda v: self.set_setting("day_end", v), lambda v: f"{v}:00"),
+        }
+        replan = ValueRow(t, "請 AI 照新偏好重新排程 ✨", icon=None, center=True,
+                          on_press=lambda: asyncio.ensure_future(self.run_ai("")))
+        remind = ToggleRow(t, "每天提醒我看今日任務", s["remind_on"],
+                           lambda v: self.set_setting("remind_on", v))
+        self.key_status = self.label("", 10, color=t["sub"], margin_left=14)
 
         page.add(
             self.label("設定", 22, bold=True, align=CENTER, color=t["title"]),
-            section("我的毛孩"),
-            field("寵物", self.set_pet),
-            field("名字", self.set_name),
-            section("排程偏好"),
-            field("每天最多幾件事", self.set_max),
-            field("每天可用分鐘", self.set_minutes),
-            field("一天從幾點開始", self.set_start),
-            field("到幾點結束", self.set_end),
-            section("提醒設定"),
-            self.set_remind,
-            field("通知時間", self.set_remind_time),
-            self.label("（App 開著時會跳出提醒）", 10, color=t["sub"], margin_left=12),
-            section("外觀設定"),
-            field("主題", self.set_theme),
-            section("隱私與資料"),
-            field("Claude API key", self.set_key),
-            self.label("按「AI 整理」時，你輸入的文字和兩週內的行程會傳給 Claude API 來排程；"
-                       "情緒罐罐的內容不會傳出去。資料都存在這台裝置上。",
-                       10, color=t["sub"], margin=(0, 12)),
-            toga.Button("儲存設定", on_press=lambda w: asyncio.ensure_future(self.on_save_settings()),
-                        style=Pack(margin_top=8)),
-            toga.Button("清除已完成的任務", on_press=self.on_clear_done),
-            toga.Button("清除全部資料",
-                        on_press=lambda w: asyncio.ensure_future(self.on_clear_all())),
+            self.avatar_view.canvas,
+            self.editable_row("user_name", "名字", center=True, placeholder="@你的名字"),
+            self.set_status,
+            heading("我的毛孩"), pet_picker.canvas,
+            self.editable_row("pet_name", "寵物名字", center=True, placeholder="幫牠取個名字"),
+            heading(f"外觀設定 · {s['theme']}"), theme_picker.canvas,
+            heading("行程偏好"), *(row.canvas for row in self.set_rows.values()), replan.canvas,
+            heading("提醒設定"), remind.canvas,
+            self.editable_row("remind_time", "通知時間", placeholder="21:00"),
+            self.label("（App 開著時會跳出提醒）", 10, color=t["sub"], margin_left=14),
+            heading("隱私與資料"),
+            self.editable_row("api_key", "Claude API key", password=True, live=False,
+                              placeholder="sk-ant-…（空白 = 用 ANTHROPIC_API_KEY）"),
+            self.key_status,
+            self.label("按「AI 整理」時，你輸入的文字和兩週內的行程\n"
+                       "會傳給 Claude API 來排程；情緒罐罐的內容不會傳出去。\n"
+                       "資料都存在這台裝置上。",
+                       10, color=t["sub"], margin=(0, 14)),
+            ValueRow(t, "清除已完成的任務", icon=None, center=True,
+                     on_press=lambda: self.on_clear_done(None)).canvas,
+            ValueRow(t, "清除全部資料", icon=None, danger=True,
+                     on_press=lambda: asyncio.ensure_future(self.on_clear_all())).canvas,
         )
         return page
 
-    async def on_save_settings(self):
+    def setting_text(self, key):
+        """What a pencil row shows for a setting."""
+        value = self.store.settings.get(key, "")
+        if key == "api_key":
+            return "已設定 ••••" + value[-4:] if value else "未設定（用環境變數）"
+        return str(value)
+
+    def editable_row(self, key, label, center=False, password=False, live=True, placeholder=""):
+        """A pencil row: tap it to edit inline.
+
+        live=True saves while you type (「完成」 just closes it); live=False (the API key)
+        saves only when its own 「儲存」 is pressed.
+        """
+        t = self.t
+        box = toga.Box(style=Pack(direction=COLUMN, background_color=t["bg"]))
+        shown = ValueRow(t, self.setting_text(key) if center else label,
+                         "" if center else self.setting_text(key), icon="pencil", center=center)
+        field_cls = toga.PasswordInput if password else toga.TextInput
+        field = field_cls(value=self.store.settings.get(key, ""), placeholder=placeholder,
+                          style=self.input_style(flex=1, height=40))
+        done = toga.Button("完成" if live else "儲存", style=Pack(width=80, height=40))
+        editor = toga.Box(children=[field, done],
+                          style=Pack(direction=ROW, gap=8, margin=(4, 14),
+                                     background_color=t["bg"]))
+
+        def refresh_label():
+            if center:
+                shown.label = self.setting_text(key)
+                shown.redraw()
+            else:
+                shown.set_value(self.setting_text(key))
+
+        def open_editor():
+            box.clear()
+            box.add(editor)
+            field.focus()
+
+        def close_editor(*args, **kwargs):
+            if not live:
+                self.on_save_api_key(field.value)
+            refresh_label()
+            box.clear()
+            box.add(shown.canvas)
+
+        shown.on_tap = open_editor
+        done.on_press = close_editor
+        if live:
+            field.on_change = lambda w: self.set_setting(key, w.value)
+        box.add(shown.canvas)
+        return box
+
+    def set_setting(self, key, value):
+        """Save one setting as soon as it changes (everything except the API key)."""
         s = self.store.settings
-        try:
-            remind_time = valid_time(self.set_remind_time.value) or "21:00"
-        except ValueError as e:
-            await self.main_window.dialog(toga.ErrorDialog("再檢查一下", str(e)))
+        if key in ("pet_name", "user_name"):
+            value = value.strip()
+            if not value:
+                self.show_setting_status("名字不能空白", error=True)
+                return
+        if key == "remind_time":
+            try:
+                value = valid_time(value)
+            except ValueError:
+                value = None
+            if not value:
+                self.show_setting_status("通知時間請用 21:00 這種格式", error=True)
+                return
+        if s.get(key) == value:
             return
-        start, end = int(self.set_start.value or 8), int(self.set_end.value or 22)
-        if end <= start:
-            await self.main_window.dialog(toga.ErrorDialog("再檢查一下", "結束時間要比開始晚"))
-            return
-        prefs_before = (s["max_daily"], s["day_minutes"], s["day_start"], s["day_end"])
-        s.update(
-            pet=self.set_pet.value,
-            pet_name=self.set_name.value.strip() or "麻糬",
-            max_daily=int(self.set_max.value),
-            day_minutes=int(self.set_minutes.value or 180),
-            day_start=start, day_end=end,
-            remind_on=bool(self.set_remind.value), remind_time=remind_time,
-            theme=self.set_theme.value,
-            api_key=self.set_key.value.strip(),
-        )
+        s[key] = value
+        note = "已儲存 ✓"
+        # keep the day's hours sensible: the end must come after the start
+        if key == "day_start" and s["day_end"] <= value:
+            s["day_end"] = value + 1
+            self.set_rows["day_end"].current = s["day_end"]
+            self.set_rows["day_end"].set_value(f"{s['day_end']}:00")
+            note = "已儲存 ✓ 結束時間也往後調了"
+        elif key == "day_end" and value <= s["day_start"]:
+            s["day_start"] = value - 1
+            self.set_rows["day_start"].current = s["day_start"]
+            self.set_rows["day_start"].set_value(f"{s['day_start']}:00")
+            note = "已儲存 ✓ 開始時間也往前調了"
         self.store.save()
-        self.build_ui()  # 主題、寵物可能改了
-        prefs_changed = prefs_before != (s["max_daily"], s["day_minutes"], s["day_start"],
-                                         s["day_end"])
-        if prefs_changed and any(x.kind == "flex" and not x.done for x in self.store.tasks):
-            if await self.main_window.dialog(toga.QuestionDialog(
-                "已儲存", "排程偏好改了，要請 AI 照新的偏好重新排程嗎？"
-            )):
-                await self.run_ai("")
-        else:
-            await self.main_window.dialog(toga.InfoDialog("已儲存", "設定已更新 ✨"))
+        if key in ("max_daily", "day_minutes", "day_start", "day_end"):
+            note += "  排程偏好改了，可以請 AI 重新排程"
+        self.show_setting_status(note)
+        if key in ("theme", "pet"):
+            # rebuild after this handler returns (it belongs to a widget being replaced)
+            self.loop.call_soon(self.rebuild_keep_scroll)
+        elif key == "pet_name":
+            self.debounce("refresh", 0.6, self.refresh)  # the name shows up on other pages
+
+    def show_setting_status(self, text, error=False):
+        self.set_text(self.set_status, text, 10)
+        self.set_status.style.color = "#C0392B" if error else self.t["sub"]
+
+    def rebuild_keep_scroll(self):
+        """Re-theme everything but stay where you were on the settings page."""
+        position = self.scroll.vertical_position
+        self.build_ui()
+        self.show_setting_status("已儲存 ✓")
+        self.loop.call_soon(lambda: setattr(self.scroll, "vertical_position",
+                                            min(position, self.scroll.max_vertical_position)))
+
+    def debounce(self, name, delay, callback):
+        """Run `callback` once, `delay` s after the last call with this `name`."""
+        handles = self.__dict__.setdefault("_debounce", {})
+        if name in handles:
+            handles[name].cancel()
+        handles[name] = self.loop.call_later(delay, callback)
+
+    def on_save_api_key(self, key):
+        key = (key or "").strip()
+        self.store.settings["api_key"] = key
+        self.store.save()
+        self.set_text(self.key_status, "API key 已儲存 ✓" if key
+                      else "已清除，改用環境變數 ANTHROPIC_API_KEY", 10, indent=14)
+
+    def avatar_image(self):
+        path = self.store.settings.get("avatar") or ""
+        if path and Path(path).exists():
+            try:
+                return toga.Image(path)
+            except Exception:  # not a picture toga can open
+                return None
+        return None
+
+    async def on_pick_avatar(self):
+        """Pick a picture for the round avatar at the top of the settings page."""
+        try:
+            chosen = await self.main_window.dialog(toga.OpenFileDialog(
+                "選一張大頭貼", file_types=["png", "jpg", "jpeg", "gif", "bmp"]))
+        except NotImplementedError:  # e.g. Android: toga has no file picker there
+            await self.main_window.dialog(toga.InfoDialog(
+                "大頭貼", "這個裝置還不能從 App 裡選圖片，請在電腦版設定大頭貼。"))
+            return
+        if not chosen:
+            return
+        source = Path(chosen)
+        dest = Path(self.paths.data) / f"avatar{source.suffix.lower()}"
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest)
+            image = toga.Image(dest)
+        except Exception as e:
+            await self.main_window.dialog(toga.ErrorDialog("換不了大頭貼", str(e)))
+            return
+        self.store.settings["avatar"] = str(dest)
+        self.store.save()
+        self.avatar_view.image = image
+        self.avatar_view.redraw()
+        self.show_setting_status("大頭貼換好了 ✓")
 
     def on_clear_done(self, widget):
         self.store.tasks = [x for x in self.store.tasks if not x.done]

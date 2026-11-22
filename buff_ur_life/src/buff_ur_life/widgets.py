@@ -285,11 +285,14 @@ class Drawn:
     """A Canvas that repaints itself whenever it is resized.
 
     A tap calls press(x, y) when the finger / mouse is released. Dragging sideways
-    instead is a swipe and goes to Drawn.on_swipe(step): step = +1 for the next page
-    (swipe left), -1 for the previous one (swipe right). The app sets on_swipe.
+    instead moves the pages: with Drawn.page_dragger set (the app does, on desktop), the
+    pages follow the pointer like a phone's home screen and settle on a page when it is
+    let go; without it a sideways swipe goes to Drawn.on_swipe(step): +1 = next page
+    (swipe left), -1 = previous page.
     """
 
     on_swipe = None
+    page_dragger = None  # object with down() / drag() -> bool / release(), set by the app
 
     def __init__(self, t, height=None, width=None, on_press=None, **style):
         self.t = t
@@ -300,7 +303,7 @@ class Drawn:
             style["width"] = width
         self.canvas = toga.Canvas(
             style=Pack(**style), on_resize=self._resize, on_press=self._press,
-            on_release=self._release,
+            on_drag=self._drag, on_release=self._release,
         )
         self.p = Painter(self.canvas)
         self.size = (0, 0)
@@ -312,11 +315,28 @@ class Drawn:
 
     def _press(self, widget, x, y, **kwargs):
         self._down = (x, y)
+        self._paging = False
+        if Drawn.page_dragger:
+            Drawn.page_dragger.down()
+
+    def _drag(self, widget, x, y, **kwargs):
+        if self._down is None or not Drawn.page_dragger:
+            return
+        # the dragger decides (in screen coordinates: this canvas moves with the pages)
+        # whether this has become a sideways page drag, and then moves the pages
+        if Drawn.page_dragger.drag(vertical=abs(y - self._down[1])):
+            self._paging = True
 
     def _release(self, widget, x, y, **kwargs):
         if self._down is None:
             return
         (x0, y0), self._down = self._down, None
+        if getattr(self, "_paging", False):
+            self._paging = False
+            Drawn.page_dragger.release()  # settle on a page; not a tap
+            return
+        if Drawn.page_dragger:
+            Drawn.page_dragger.cancel()
         dx, dy = x - x0, y - y0
         if abs(dx) >= SWIPE_MIN and abs(dx) > 1.5 * abs(dy):
             if Drawn.on_swipe:
@@ -404,10 +424,15 @@ class Heading(Drawn):
 
 
 class TaskCard(Drawn):
-    """今日任務 / AI 整理結果的卡片：圓點 + 標題 + 副標 + 右邊打勾圈或編輯鈕。"""
+    """今日任務 / AI 整理結果的卡片：圓點 + 標題 + 副標 + 右邊打勾圈或編輯鈕。
+
+    Long titles / notes wrap (up to MAX_LINES each) and the card grows to fit.
+    """
+
+    MIN_H, MAX_LINES, TITLE_LH, SUB_LH = 78, 3, 19, 15
 
     def __init__(self, t, task, sub, on_check=None, on_open=None, mode="check"):
-        super().__init__(t, height=78)
+        super().__init__(t, height=self.MIN_H)
         self.task, self.sub, self.mode = task, sub, mode
         self.on_check, self.on_open = on_check, on_open
 
@@ -418,15 +443,28 @@ class TaskCard(Drawn):
             p.outline(1, 4, w - 2, h - 8, t["card_border"], 28)
         p.circle(34, h / 2, 8, themes.dot(t, task))
 
+        # Title and note wrap onto more lines instead of being cut off with "…"
         room = w - 58 - 64
         title_font, sub_font = font(14), font(10)
-        title = p.fit(task.title, room, title_font)
+        titles = p.wrap(task.title, room, title_font, self.MAX_LINES)
+        subs = p.wrap(self.sub, room, sub_font, self.MAX_LINES) if self.sub else []
+        block = len(titles) * self.TITLE_LH + (len(subs) * self.SUB_LH + 4 if subs else 0)
+        needed = max(self.MIN_H, block + 34)
+        if needed > h + 1:
+            # Grow only (never shrink back): a height that follows the width could
+            # otherwise bounce with the page's scroll bar. Repaints at the new height.
+            self.canvas.style.height = needed
+        y = h / 2 - block / 2 + self.TITLE_LH / 2
         color = t["sub"] if task.done else t["title"]
-        p.text(title, 58, h / 2 - 11, color, title_font)
-        if task.done:
-            p.line(58, h / 2 - 10, 58 + p.width(title, title_font), h / 2 - 10, color, 1.2)
-        if self.sub:
-            p.text(p.fit(self.sub, room, sub_font), 58, h / 2 + 13, t["sub"], sub_font)
+        for line in titles:
+            p.text(line, 58, y, color, title_font)
+            if task.done:
+                p.line(58, y + 1, 58 + p.width(line, title_font), y + 1, color, 1.2)
+            y += self.TITLE_LH
+        y += 4 - self.TITLE_LH / 2 + self.SUB_LH / 2
+        for line in subs:
+            p.text(line, 58, y, t["sub"], sub_font)
+            y += self.SUB_LH
 
         cx, cy = w - 40, h / 2
         if self.mode == "check":
@@ -576,17 +614,16 @@ class DesktopPet(Drawn):
     """像「桌面寵物」一樣待在左下角（導覽列正上方）的小貓。
 
     平常面向右、停在跑步動畫的第一格不動；換頁（左右滑或點導覽列）時原地跑一輪，
-    往下一頁朝右跑、往上一頁朝左跑，跑完再轉回右邊。動畫格來自 resources/pets/run/。
+    往下一頁朝右跑、往上一頁朝左跑（左右翻轉），跑完就朝那個方向坐著。動畫格來自 resources/pets/hop/。
     """
 
-    FRAME_TIME = 0.14  # s per frame (the GIF itself is 0.09 s, this is slower on purpose)
-    CYCLES = 1  # how many times the 6-frame run plays per page change
+    RUN_TIME = 0.96  # s for one hop (the GIF's own pace); the app can override it
 
     def __init__(self, t, size=120):
         super().__init__(t, height=size, width=size * 1.25)
         self.facing = "right"
         self.frame = 0
-        self.frames_left = 0
+        self.run_start = 0.0
         self.task = None
 
     def run(self, step):
@@ -595,23 +632,26 @@ class DesktopPet(Drawn):
         count = len(assets.run_frames(self.facing))
         if not count:
             return
-        self.frames_left = count * self.CYCLES  # a new page change restarts the run
+        self.run_start = asyncio.get_event_loop().time()  # a new page change restarts the run
         if self.task is None:
             self.task = asyncio.ensure_future(self._run(count))
         else:
             self.redraw()
 
     async def _run(self, count):
+        """Play the hop over exactly RUN_TIME s, timed by the clock
+        rather than by per-frame sleeps, which drift with the OS timer."""
+        loop = asyncio.get_running_loop()
         try:
-            while self.frames_left > 0:
-                self.frame = (self.frame + 1) % count
-                self.frames_left -= 1
-                self.redraw()
-                await asyncio.sleep(self.FRAME_TIME)
+            while (k := (loop.time() - self.run_start) / self.RUN_TIME) < 1:
+                frame = (min(int(k * count), count - 1) + 1) % count  # 1, 2, ... then 0 = sit
+                if frame != self.frame:
+                    self.frame = frame
+                    self.redraw()
+                await asyncio.sleep(1 / 120)
         finally:
             self.task = None
-            self.frame = 0
-            self.facing = "right"  # standing still always faces right
+            self.frame = 0  # sit, still facing the way it ran (mirrored after running left)
             self.redraw()
 
     def paint(self, p, w, h):
@@ -659,6 +699,14 @@ class PetView(Drawn):
         self.state = "normal"
         self.frame = 0
         self.animation_task = None
+        self.hide_pet = False  # True while the floating desktop pet is standing in for it
+        self.pet_visible = None  # (x, y, w, h) of the drawn cat itself, in canvas px
+        self.pet_rect = None  # (x, y, w, h) of the whole picture, in canvas px
+
+    def set_pet_hidden(self, hidden):
+        if hidden != self.hide_pet:
+            self.hide_pet = hidden
+            self.redraw()
 
     def show(self, message, state=None):
         self.message = message
@@ -749,7 +797,12 @@ class PetView(Drawn):
                     pet_x, pet_y, pet_w, pet_h = _align_image_visible_bounds(
                         happy_bounds, target_bounds
                     )
-            p.c.draw_image(img, pet_x, pet_y, pet_w, pet_h)
+            self.pet_rect = (pet_x, pet_y, pet_w, pet_h)
+            bounds = assets.PET_VISIBLE_BOUNDS.get(name) or (0, 0, 1, 1)
+            self.pet_visible = (pet_x + bounds[0] * pet_w, pet_y + bounds[1] * pet_h,
+                                (bounds[2] - bounds[0]) * pet_w, (bounds[3] - bounds[1]) * pet_h)
+            if not self.hide_pet:
+                p.c.draw_image(img, pet_x, pet_y, pet_w, pet_h)
         else:
             draw_missing(p, art_x, art_y, art_w, art_h, name, self.t["sub"])
 

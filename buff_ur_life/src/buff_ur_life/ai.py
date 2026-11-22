@@ -1,14 +1,18 @@
 """AI 排程：用 Claude 把「腦力傾倒」整理成任務，並排進接下來兩週。
 
-`make_plan()` 會呼叫 Claude API（阻塞，請在背景執行緒呼叫）；
+`make_plan()` 會呼叫 Claude API（直接用 HTTPS，不用 anthropic 套件：它在 Android 上裝不起來；
+阻塞，請在背景執行緒呼叫）；
 `apply_plan()` 是純 Python，把 Claude 回傳的 JSON 套用到任務上（可以單元測試）。
 """
 
 import json
+import os
+import ssl
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-
-import anthropic
 
 from .assets import species
 from .models import PRIORITIES, Task
@@ -165,6 +169,63 @@ def build_request(dump, tasks, settings, today, now, mood):
     return json.dumps(payload, ensure_ascii=False, indent=1)
 
 
+API_URL = "https://api.anthropic.com/v1/messages"
+API_VERSION = "2026-10-21"
+FALLBACK_BETA = "server-side-fallback-2026-07-01"  # a declined request retries on another model
+TIMEOUT = 600  # s; a non-streaming request with effort "medium" can take a while
+RETRIES = 2  # like the SDK: retry rate limits, server errors and dropped connections
+
+
+def _ssl_context():
+    """HTTPS certificates: certifi's bundle if installed (Android has no system bundle
+    Python can read), otherwise the platform default."""
+    try:
+        import certifi
+    except ImportError:
+        return ssl.create_default_context()
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+def _post(body, key):
+    """POST to the Messages API (plain HTTPS: the anthropic SDK can't be installed on
+    Android, because its dependencies need native builds). Returns (status, json)."""
+    request = urllib.request.Request(
+        API_URL,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "content-type": "application/json",
+            "x-api-key": key,
+            "anthropic-version": API_VERSION,
+            "anthropic-beta": FALLBACK_BETA,
+        },
+        method="POST",
+    )
+    for attempt in range(RETRIES + 1):
+        retry_after = None
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT, context=_ssl_context()) as r:
+                return r.status, json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                payload = json.loads(e.read().decode("utf-8"))
+            except ValueError:
+                payload = {}
+            retryable = e.code == 429 or e.code >= 500
+            if e.headers.get("x-should-retry") == "false":
+                retryable = False
+            if not retryable or attempt == RETRIES:
+                return e.code, payload
+            retry_after = e.headers.get("retry-after")
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError):
+            if attempt == RETRIES:
+                raise
+        try:
+            delay = min(float(retry_after), 30.0) if retry_after else 0.6 * 2 ** attempt
+        except ValueError:
+            delay = 0.6 * 2 ** attempt
+        time.sleep(delay)
+
+
 def make_plan(dump, tasks, settings, today=None, now=None, mood="normal"):
     """Ask Claude to parse `dump` and schedule everything. Returns the raw JSON dict.
 
@@ -172,53 +233,52 @@ def make_plan(dump, tasks, settings, today=None, now=None, mood="normal"):
     """
     today = today or date.today()
     now = now or datetime.now()
-    key = (settings.get("api_key") or "").strip()
-    no_key = PlanError(
-        "找不到 Claude API key。請到「設定 › 隱私與資料」貼上，"
-        "或設定環境變數 ANTHROPIC_API_KEY。"
-    )
-    try:
-        client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
-        response = client.beta.messages.create(
-            model=MODEL,
-            max_tokens=16000,
-            # If a safety classifier declines, retry on another model automatically
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            system=SYSTEM_PROMPT,
-            output_config={
-                "effort": "medium",
-                "format": {"type": "json_schema", "schema": PLAN_SCHEMA},
-            },
-            messages=[{
-                "role": "user",
-                "content": build_request(dump, tasks, settings, today, now, mood),
-            }],
+    key = (settings.get("api_key") or "").strip() or os.environ.get("ANTHROPIC_API_KEY", "")
+    if not key:
+        raise PlanError(
+            "找不到 Claude API key。請到「設定 › 隱私與資料」貼上，"
+            "或設定環境變數 ANTHROPIC_API_KEY。"
         )
-    except anthropic.AuthenticationError:
-        raise PlanError("Claude API key 無效，請到「設定 › 隱私與資料」重新輸入。")
-    except anthropic.PermissionDeniedError:
-        raise PlanError("這組 API key 沒有使用這個模型的權限。")
-    except anthropic.RateLimitError:
-        raise PlanError("一下子太多請求了，等一分鐘再試試。")
-    except anthropic.APIStatusError as e:
-        if e.status_code >= 500:
-            raise PlanError("Claude 暫時忙不過來，稍後再試一次。")
-        raise PlanError(f"Claude 回傳錯誤（{e.status_code}）：{e.message}")
-    except anthropic.APIConnectionError:
+    body = {
+        "model": MODEL,
+        "max_tokens": 16000,
+        "fallbacks": "default",  # if a safety classifier declines, another model takes over
+        "system": SYSTEM_PROMPT,
+        "output_config": {
+            "effort": "medium",
+            "format": {"type": "json_schema", "schema": PLAN_SCHEMA},
+        },
+        "messages": [{
+            "role": "user",
+            "content": build_request(dump, tasks, settings, today, now, mood),
+        }],
+    }
+    try:
+        status, response = _post(body, key)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError):
         raise PlanError("連不上 Claude，請檢查網路連線。")
-    except anthropic.AnthropicError:
-        raise no_key
-    except TypeError as e:  # the SDK raises this when no credentials can be found
-        if "authentication" in str(e):
-            raise no_key
-        raise
 
-    if response.stop_reason == "refusal":
+    if status != 200:
+        error = response.get("error") or {}
+        kind, message = error.get("type", ""), error.get("message", "")
+        if status == 401 or kind == "authentication_error":
+            raise PlanError("Claude API key 無效，請到「設定 › 隱私與資料」重新輸入。")
+        if status == 403 or kind == "permission_error":
+            raise PlanError("這組 API key 沒有使用這個模型的權限。")
+        if status == 402 or kind == "billing_error":
+            raise PlanError("Claude 帳戶的額度或付款有問題，請到 Claude Console 查看。")
+        if status == 429 or kind == "rate_limit_error":
+            raise PlanError("一下子太多請求了，等一分鐘再試試。")
+        if status >= 500:
+            raise PlanError("Claude 暫時忙不過來，稍後再試一次。")
+        raise PlanError(f"Claude 回傳錯誤（{status}）：{message or kind}")
+
+    if response.get("stop_reason") == "refusal":
         raise PlanError("AI 沒辦法處理這段內容，換個說法試試。")
-    if response.stop_reason == "max_tokens":
+    if response.get("stop_reason") == "max_tokens":
         raise PlanError("一次丟太多事情了，分成幾次輸入試試。")
-    text = next((b.text for b in response.content if b.type == "text"), "")
+    text = next((b.get("text", "") for b in response.get("content", [])
+                 if b.get("type") == "text"), "")
     try:
         return json.loads(text)
     except ValueError:

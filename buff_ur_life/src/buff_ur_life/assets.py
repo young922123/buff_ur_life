@@ -74,15 +74,25 @@ def pet_effect(pet_name, effect):
     return image(name) if name else None
 
 
-def run_frames(facing):
-    """The running-pet animation (tools/extract_run_frames.py), facing "left" or "right".
+def move_frame_paths(facing):
+    """Files of the bottom cat's page-change animation, facing "left" or "right".
 
-    Empty list if the frames haven't been added to resources/pets/run/ yet.
+    pets/hop/ (tools/extract_transform_frames.py: sit -> run -> sit, frame 0 = sitting);
+    falls back to the older pets/run/ frames. Empty if neither has been added.
     """
-    frames = []
-    while (img := image(f"pets/run/{facing}_{len(frames)}.png")) is not None:
-        frames.append(img)
-    return frames
+    for folder in ("pets/hop", "pets/run"):
+        paths = []
+        while path(f"{folder}/{facing}_{len(paths)}.png").exists():
+            paths.append(path(f"{folder}/{facing}_{len(paths)}.png"))
+        if paths:
+            return paths
+    return []
+
+
+def run_frames(facing):
+    """The bottom cat's page-change animation as toga Images (see move_frame_paths)."""
+    return [image(str(p.relative_to(RESOURCES)).replace("\\", "/"))
+            for p in move_frame_paths(facing)]
 
 
 def species(pet_name):

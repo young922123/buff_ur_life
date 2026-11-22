@@ -3,46 +3,99 @@
 Toga can't stack widgets on top of each other, so the cat lives in a tiny borderless
 window owned by the main window. Everything in it that has the theme's background colour
 is see-through (TransparencyKey), so only the cat and its shadow show, standing on the
-nav bar's top edge. It follows the main window when it moves or resizes, hides when it
-is minimized, never takes focus, and plays the same run animation as DesktopPet.
+nav bar's top edge — no extra row, so it never pushes the schedule out of view. It
+follows the main window when it moves or resizes, hides when it is minimized, never
+takes focus. Between pages it plays the hop animation (resources/pets/hop/: sit -> run ->
+sit; mirrored when going to the previous page) and rests sitting.
+
+It isn't shown on the home page (the big cat is there). Leaving the home page, the big
+cat rolls down into the corner: the roll animation (resources/pets/roll/) plays while the
+window travels from the big cat to the bottom-left; going back home it plays in reverse
+into the big cat. Both come from tools/extract_transform_frames.py.
 """
 
 import asyncio
 import ctypes
+import json
+import math
 
 from . import assets
 from .widgets import DesktopPet
+
+TRANSFORM_PET = "賓士貓"  # the transform art is this cat; other pets just appear / hide
 
 
 def supported(app):
     return app.main_window._impl.__class__.__module__.startswith("toga_winforms")
 
 
+ROLL = "pets/roll"
+
+
+def _transform_info():
+    try:
+        return json.loads(assets.path(f"{ROLL}/frames.json").read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _bitmap(path):
+    """Load a picture fully into memory (Bitmap(path) would keep the file locked while
+    the app runs, so the frames couldn't be re-extracted)."""
+    from System.Drawing import Bitmap
+    from System.IO import File, MemoryStream
+
+    return Bitmap(MemoryStream(File.ReadAllBytes(str(path))))
+
+
+def _mirrored(bitmap):
+    from System.Drawing import RotateFlipType
+
+    copy = bitmap.Clone()
+    copy.RotateFlip(RotateFlipType.RotateNoneFlipX)
+    return copy
+
+
+def _flip_box(box, facing):
+    """A cat's (l, t, r, b) box inside its picture, for the mirrored picture if facing left."""
+    l, t, r, b = box
+    return (1 - r, t, 1 - l, b) if facing == "left" else (l, t, r, b)
+
+
 class PetOverlay:
-    FRAME_TIME = DesktopPet.FRAME_TIME
-    CYCLES = DesktopPet.CYCLES
+    RUN_TIME = DesktopPet.RUN_TIME  # one hop; the app sets it (app.RUN_TIME)
     SIZE = 120  # logical px, same as the old pet row
+    UNMIRROR_AT = 4  # rolling home mirrored: frames below this play unmirrored
+    TRANSFORM_FRAME = 0.075  # s per roll frame (the GIF is 0.1 s; a little faster)
 
     def __init__(self, app, t):
-        from System.Drawing import Bitmap, Size
+        from System.Drawing import Size
         from System.Windows.Forms import Form, FormBorderStyle, FormStartPosition
 
         self.app = app
         self.window = app.main_window._impl
         self.anchor = None
-        self.facing, self.frame, self.frames_left, self.task = "right", 0, 0, None
-        self.frames = {
-            facing: [Bitmap(str(assets.path(f"pets/run/{facing}_{i}.png")))
-                     for i in range(len(assets.run_frames(facing)))]
-            for facing in ("left", "right")
-        }
+        self.facing, self.frame, self.run_start, self.task = "right", 0, 0.0, None
+        self.frames = {facing: [_bitmap(p) for p in assets.move_frame_paths(facing)]
+                       for facing in ("left", "right")}
+        self.info = _transform_info()
+        right = [_bitmap(assets.path(f"{ROLL}/{i}.png"))
+                 for i in range(len(self.info["frames"]))] if self.info else []
+        # the roll art faces right; a mirrored copy rolls home from a cat sitting facing left
+        self.roll = {"right": right, "left": [_mirrored(b) for b in right]}
+        self.roll_facing = "right"
+        self.transform_index = None  # frame shown while transforming, else None
+        self.transform_task = None
+        self.shown = False
+        self.pet_view = None  # the home page's PetView, hidden while we stand in for it
 
         form = self.form = Form()
         form.FormBorderStyle = getattr(FormBorderStyle, "None")  # `None` is a Python keyword
         form.ShowInTaskbar = False
         form.StartPosition = FormStartPosition.Manual
         scale = self.window.scale_in
-        form.Size = Size(scale(self.SIZE * 1.25), scale(self.SIZE))
+        self.rest_size = Size(scale(self.SIZE * 1.25), scale(self.SIZE))
+        form.Size = self.rest_size
         self._double_buffer(form)
         form.Paint += self._paint
         self.set_theme(t)
@@ -73,8 +126,9 @@ class PetOverlay:
         self.form.TransparencyKey = key  # bg-coloured pixels are see-through
         self.form.Invalidate()
 
-    def attach(self, anchor_canvas):
-        """Stand on top of `anchor_canvas` (the nav bar), re-placing when it moves."""
+    def attach(self, anchor_canvas, pet_view):
+        """Stand on top of `anchor_canvas` (the nav bar); `pet_view` is the home cat."""
+        self.pet_view = pet_view
         native = anchor_canvas._impl.native
         if self.anchor is not native:
             if self.anchor is not None:
@@ -85,26 +139,163 @@ class PetOverlay:
             self.anchor = native
         self._follow()
 
-    def show(self):
+    def _hwnd(self):
+        return ctypes.c_void_p(self.form.Handle.ToInt64())
+
+    def start(self, shown):
+        """Create the window (after the main window is up); `shown` = not on the home page."""
         main = self.window.native
         self.form.Owner = main  # stays above the app, minimizes with it, closes with it
-        hwnd = self.form.Handle.ToInt64()
         user32 = ctypes.windll.user32
         GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW = -20, 0x08000000, 0x80
-        style = user32.GetWindowLongW(ctypes.c_void_p(hwnd), GWL_EXSTYLE)
-        user32.SetWindowLongW(ctypes.c_void_p(hwnd), GWL_EXSTYLE,
+        style = user32.GetWindowLongW(self._hwnd(), GWL_EXSTYLE)
+        user32.SetWindowLongW(self._hwnd(), GWL_EXSTYLE,
                               style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
         self._follow()
         self.form.Show()
         main.Activate()
+        self.set_shown(shown)
 
-    def _follow(self, *args):
+    def set_shown(self, shown):
+        """Show / hide without ever taking the focus from the main window."""
+        SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
+        if self.form.IsHandleCreated:
+            ctypes.windll.user32.ShowWindow(self._hwnd(), SW_SHOWNOACTIVATE if shown else SW_HIDE)
+        self.shown = shown
+
+    def _rest_location(self):
         from System.Drawing import Point
 
+        top_left = self.anchor.PointToScreen(Point(0, 0))
+        return Point(top_left.X, top_left.Y - self.rest_size.Height + 6)
+
+    def _follow(self, *args):
         if self.anchor is None or not self.anchor.IsHandleCreated:
             return
-        top_left = self.anchor.PointToScreen(Point(0, 0))
-        self.form.Location = Point(top_left.X, top_left.Y - self.form.Height + 6)
+        if self.transform_index is None:  # mid-transform the animation places the window
+            self.form.Location = self._rest_location()
+
+    # ---------------------------------------------------------------- page changes
+
+    def can_transform(self):
+        return (self.roll["right"] and self.pet_view is not None
+                and self.pet_view.pet_name == TRANSFORM_PET and self.pet_view.pet_visible)
+
+    def page_changed(self, old_home, new_home, step, shift_px=0):
+        """Called by the app on every page change (before its slide starts).
+
+        shift_px: how far (logical px) the home page will move during the slide, so the
+        cat can fly to where the big cat will be once the slide is done.
+        """
+        self.stop_transform()
+        if old_home == new_home:
+            if not new_home:
+                self.run(step)
+            return
+        if not self.can_transform():
+            self.set_shown(not new_home)
+            if not new_home:
+                self.run(step)
+            return
+        out = old_home  # leaving home: big cat -> corner; else corner -> big cat
+        self.transform_task = asyncio.ensure_future(self._transform(out, shift_px))
+
+    def stop_transform(self):
+        """Cut a running transform short and show the end state right away."""
+        task, self.transform_task = self.transform_task, None
+        if task is not None:
+            task.cancel()
+        self._end_transform()
+
+    def _end_transform(self):
+        if self.transform_index is None:
+            return
+        self.transform_index = None
+        self.form.Size = self.rest_size
+        self._follow()
+        self.form.Invalidate()
+
+    def _home_rect(self, shift_px):
+        """Screen rect (x, y, w, h) of the big cat itself, after the page moves shift_px."""
+        from System.Drawing import Point
+
+        native = self.pet_view.canvas._impl.native
+        origin = native.PointToScreen(Point(0, 0))
+        scale = self.window.scale_in
+        x, y, w, h = self.pet_view.pet_visible
+        if "home" in self.info and self.pet_view.pet_rect:  # measured from the picture
+            px, py, pw, ph = self.pet_view.pet_rect
+            l, t, r, b = self.info["home"]
+            x, y, w, h = px + l * pw, py + t * ph, (r - l) * pw, (b - t) * ph
+        return (origin.X + scale(x + shift_px), origin.Y + scale(y), scale(w), scale(h))
+
+    def _corner_rect(self, facing):
+        """Screen rect of the sitting bottom cat itself (as _paint draws frame 0)."""
+        loc, size = self._rest_location(), self.rest_size
+        img = self.frames[facing][0]
+        w, h = size.Width, size.Height
+        ih = h - self.window.scale_in(8)
+        iw = min(w, ih * img.Width / img.Height)
+        ih = iw * img.Height / img.Width
+        x0, y0 = loc.X + (w - iw) / 2, loc.Y + h - self.window.scale_in(6) - ih
+        l, t, r, b = _flip_box(self.info.get("rest", self.info.get("run0", (0, 0, 1, 1))), facing)
+        return (x0 + l * iw, y0 + t * ih, (r - l) * iw, (b - t) * ih)
+
+    def _window_for(self, frame, cat_rect, facing):
+        """Window bounds that put roll frame `frame`'s cat exactly on `cat_rect`."""
+        l, t, r, b = _flip_box(self.info["frames"][frame], facing)
+        x, y, w, h = cat_rect
+        win_w, win_h = w / (r - l), h / (b - t)
+        return (x - l * win_w, y - t * win_h, win_w, win_h)
+
+    async def _transform(self, out, shift_px):
+        from System.Drawing import Rectangle
+
+        # Leaving home the roll ends sitting facing right; going home it starts from the
+        # corner cat as it is, so a cat facing left (after running left) rolls mirrored.
+        facing = "right" if out else self.facing
+        self.roll_facing = facing
+        if out:
+            self.facing, self.frame = "right", 0
+        n = len(self.roll[facing])
+        home = self._home_rect(shift_px)
+        corner = self._corner_rect(facing)
+        # window bounds at the start and at the end of the animation
+        if out:
+            a, b = self._window_for(0, home, facing), self._window_for(n - 1, corner, facing)
+        else:
+            # ends on frame 0 unmirrored, so it lands exactly on the big cat (see below)
+            a, b = self._window_for(n - 1, corner, facing), self._window_for(0, home, "right")
+        self.pet_view.set_pet_hidden(True)
+        self.transform_index = 0 if out else n - 1
+        self.form.Bounds = Rectangle(*(round(v) for v in a))
+        self.form.Invalidate()
+        self.set_shown(True)
+        loop = asyncio.get_running_loop()
+        total = n * self.TRANSFORM_FRAME
+        start = loop.time()
+        try:
+            while (k := (loop.time() - start) / total) < 1:
+                index = min(int(k * n), n - 1)
+                self.transform_index = index if out else n - 1 - index
+                if not out and facing == "left":
+                    # Rolling home from a cat facing left: start mirrored (matching the corner
+                    # cat), then switch to the normal frames for the last few, while the cat
+                    # is upside down / seen from the back, so it ends like the home picture.
+                    self.roll_facing = "left" if self.transform_index >= self.UNMIRROR_AT else "right"
+                e = (1 - math.cos(math.pi * k)) / 2  # ease in and out
+                self.form.Bounds = Rectangle(*(round(p + (q - p) * e) for p, q in zip(a, b)))
+                self.form.Invalidate()
+                self.form.Update()
+                await asyncio.sleep(1 / 120)
+        finally:
+            # skip the clean-up if a newer page change cut this short: it owns the window now
+            if self.transform_task in (None, asyncio.current_task()):
+                self.transform_task = None
+                self._end_transform()
+                if not out:
+                    self.set_shown(False)  # the big cat takes over again
+                self.pet_view.set_pet_hidden(False)  # (leaving: home has slid away by now)
 
     # ---------------------------------------------------------------- animation
 
@@ -114,36 +305,43 @@ class PetOverlay:
         count = len(self.frames[self.facing])
         if not count:
             return
-        self.frames_left = count * self.CYCLES
+        self.run_start = asyncio.get_event_loop().time()  # a new page change restarts the run
         if self.task is None:
             self.task = asyncio.ensure_future(self._run(count))
         else:
             self.form.Invalidate()
 
     async def _run(self, count):
+        """Play the hop over exactly RUN_TIME s, timed by the clock
+        rather than by per-frame sleeps, which drift with the OS timer."""
+        loop = asyncio.get_running_loop()
         try:
-            while self.frames_left > 0:
-                self.frame = (self.frame + 1) % count
-                self.frames_left -= 1
-                self.form.Invalidate()
-                await asyncio.sleep(self.FRAME_TIME)
+            while (k := (loop.time() - self.run_start) / self.RUN_TIME) < 1:
+                frame = (min(int(k * count), count - 1) + 1) % count  # 1, 2, ... then 0 = sit
+                if frame != self.frame:
+                    self.frame = frame
+                    self.form.Invalidate()
+                await asyncio.sleep(1 / 120)
         finally:
             self.task = None
-            self.frame = 0
-            self.facing = "right"
+            self.frame = 0  # sit, still facing the way it ran (mirrored after running left)
             self.form.Invalidate()
 
     def _paint(self, sender, event):
         from System.Drawing import ColorTranslator, SolidBrush
         from System.Drawing.Drawing2D import InterpolationMode, SmoothingMode
 
-        frames = self.frames[self.facing]
-        if not frames:
-            return
         g = event.Graphics
         g.InterpolationMode = InterpolationMode.HighQualityBicubic
         g.SmoothingMode = SmoothingMode.AntiAlias
         w, h = self.form.ClientSize.Width, self.form.ClientSize.Height
+        if self.transform_index is not None:  # the window is sized to the frame exactly
+            g.DrawImage(self.roll[self.roll_facing][self.transform_index],
+                        0.0, 0.0, float(w), float(h))
+            return
+        frames = self.frames[self.facing]
+        if not frames:
+            return
         img = frames[self.frame % len(frames)]
         ih = h - self.window.scale_in(8)
         iw = min(w, ih * img.Width / img.Height)
