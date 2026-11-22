@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import re
 
 import toga
 from toga.constants import Baseline
@@ -255,16 +256,25 @@ class Painter:
         return s + "…" if s else ""
 
     def wrap(self, s, width, fnt, max_lines):
-        """Break `s` into lines character by character (works for 中文); keeps \\n."""
+        """Break `s` into lines: between any two 中文 characters, but English words /
+        numbers ("Claude", "API", "23:59") stay whole unless one alone is too wide.
+        Keeps \\n."""
         lines = []
         for para in s.split("\n"):
             current = ""
-            for ch in para:
-                if current and self.width(current + ch, fnt) > width:
-                    lines.append(current)
-                    current = ch
-                else:
-                    current += ch
+            for token in re.findall(r"[A-Za-z0-9_'’.:/\-]+|.", para):
+                if not current or self.width(current + token, fnt) <= width:
+                    current += token
+                    continue
+                lines.append(current.rstrip())
+                current = token.lstrip()
+                # a single word wider than the line: break it by characters after all
+                while len(current) > 1 and self.width(current, fnt) > width:
+                    cut = len(current) - 1
+                    while cut > 1 and self.width(current[:cut], fnt) > width:
+                        cut -= 1
+                    lines.append(current[:cut])
+                    current = current[cut:]
             lines.append(current)
         if len(lines) > max_lines > 0:
             lines = lines[:max_lines]
@@ -358,6 +368,77 @@ class Drawn:
 
     def paint(self, p, w, h):
         raise NotImplementedError
+
+
+class AIProgress(Drawn):
+    """AI 排程進度卡：步驟（準備→連線→思考→寫出排程→完成）+ 進度條 + 目前在做什麼。
+
+    Hidden (height 0) until start(); the app calls step() as the request goes and
+    tick() a few times a second so the bar keeps moving while Claude is thinking.
+    """
+
+    STEPS = ["準備", "連線", "思考", "寫出排程", "完成"]
+    HEIGHT = 112
+
+    def __init__(self, t):
+        super().__init__(t, height=1)
+        self.canvas.style.height = 0  # hidden until start() (height=0 above would mean "unset")
+        self.active = False
+        self.stage, self.detail, self.started, self.found = 0, "", 0.0, 0
+        self.fraction = 0.0
+
+    def start(self, now):
+        self.active, self.stage, self.detail = True, 0, "整理你的內容…"
+        self.started, self.found, self.fraction = now, 0, 0.0
+        self.canvas.style.height = self.HEIGHT
+        self.redraw()
+
+    def stop(self):
+        self.active = False
+        self.canvas.style.height = 0
+
+    def step(self, stage, detail):
+        self.stage, self.detail = max(self.stage, stage), detail
+        self.redraw()
+
+    def tick(self, now):
+        """Move the bar: each step owns a slice of it; inside a step it creeps towards
+        the end of the slice (never reaching it) since we can't know how long it takes."""
+        if not self.active:
+            return
+        spent = now - self.started
+        lo = self.stage / (len(self.STEPS) - 1)
+        hi = (self.stage + 1) / (len(self.STEPS) - 1)
+        creep = 1 - math.exp(-spent / 25)  # slowly towards the slice end
+        self.fraction = max(self.fraction, min(1.0, lo + (hi - lo) * 0.9 * creep))
+        self.seconds = int(spent)
+        self.redraw()
+
+    def paint(self, p, w, h):
+        if not self.active or h < 10:
+            return
+        t = self.t
+        p.rect(0, 0, w, h, t["card"], 14)
+        n = len(self.STEPS)
+        # the steps, with dots: done = filled, current = ring, later = grey
+        gap = (w - 40) / (n - 1)
+        for i, name in enumerate(self.STEPS):
+            cx, cy = 20 + i * gap, 22
+            if i < self.stage:
+                p.circle(cx, cy, 7, t["accent"])
+            elif i == self.stage:
+                p.circle(cx, cy, 7, t["card"], stroke=t["accent"], width=2.5)
+            else:
+                p.circle(cx, cy, 5, t["line"])
+            color = t["title"] if i <= self.stage else t["sub"]
+            p.text(name, cx, cy + 20, color, font(10, bold=i == self.stage), center=True)
+        # the bar
+        bx, by, bw, bh = 16, 62, w - 32, 8
+        p.rect(bx, by, bw, bh, t["line"], 4)
+        p.rect(bx, by, max(bh, bw * self.fraction), bh, t["accent"], 4)
+        secs = getattr(self, "seconds", 0)
+        line = f"{self.detail}（{secs} 秒）" if self.stage < n - 1 else self.detail
+        p.text(p.fit(line, w - 32, font(11)), w / 2, 90, t["title"], font(11), center=True)
 
 
 class Pill(Drawn):

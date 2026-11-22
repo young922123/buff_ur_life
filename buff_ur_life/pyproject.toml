@@ -178,10 +178,25 @@ build_gradle_dependencies = [
     # "androidx.webkit:webkit:1.15.0",
 ]
 
-# Needed for WebView
-# build_gradle_extra_content="""
-# chaquopy.defaultConfig.staticProxy("toga_android.widgets.internal.webview")
-# """
+# Daily reminder notifications: android/java/com/buff_ur_life/ReminderReceiver.java (posted
+# by an alarm, so they come even when the app is closed; notify.py sets them up).
+# These go into the generated project at `briefcase create android`.
+build_gradle_extra_content = """
+android.sourceSets.main.java.srcDirs += [new File(projectDir, "../../../../../android/java")]
+"""
+android_manifest_extra_content = """
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+"""
+android_manifest_application_extra_content = """
+        <receiver android:name="com.buff_ur_life.ReminderReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+"""
 
 # Web deployments
 [tool.briefcase.app.buff_ur_life.web]

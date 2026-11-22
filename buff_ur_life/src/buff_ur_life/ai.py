@@ -172,7 +172,7 @@ def build_request(dump, tasks, settings, today, now, mood):
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2026-10-21"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"  # a declined request retries on another model
-TIMEOUT = 600  # s; a non-streaming request with effort "medium" can take a while
+TIMEOUT = 600  # s of silence on the connection (streamed answers keep sending)
 RETRIES = 2  # like the SDK: retry rate limits, server errors and dropped connections
 
 
@@ -186,9 +186,51 @@ def _ssl_context():
     return ssl.create_default_context(cafile=certifi.where())
 
 
-def _post(body, key):
+def _read_stream(response, progress):
+    """Read a streamed (SSE) Messages response. Returns (status, message-like dict).
+
+    Every text block's text is joined in order: after a mid-stream fallback the
+    fallback model continues the partial text in a new text block. An `error` event
+    (e.g. overloaded) becomes a 529 so the caller retries.
+    """
+    message, texts, event = {}, [], None
+    for raw in response:
+        line = raw.decode("utf-8").rstrip("\r\n")
+        if line.startswith("event:"):
+            event = line[6:].strip()
+            continue
+        if not line.startswith("data:"):
+            continue
+        try:
+            data = json.loads(line[5:])
+        except ValueError:
+            continue
+        kind = data.get("type", event)
+        if kind == "message_start":
+            message = data.get("message") or {}
+            progress("thinking")
+        elif kind == "content_block_delta":
+            delta = data.get("delta") or {}
+            if delta.get("type") == "text_delta":
+                texts.append(delta.get("text", ""))
+                progress("writing", "".join(texts))
+        elif kind == "message_delta":
+            message["stop_reason"] = (data.get("delta") or {}).get("stop_reason")
+        elif kind == "error":
+            return 529, {"error": data.get("error") or {}}
+    message["content"] = [{"type": "text", "text": "".join(texts)}]
+    return 200, message
+
+
+def _post(body, key, progress=None):
     """POST to the Messages API (plain HTTPS: the anthropic SDK can't be installed on
-    Android, because its dependencies need native builds). Returns (status, json)."""
+    Android, because its dependencies need native builds). Returns (status, json).
+
+    Streams the answer, so progress(stage, text=None) can report what's happening:
+    "connecting", "thinking" (Claude has started), "writing" (with the text so far),
+    "retry" (with the attempt number).
+    """
+    progress = progress or (lambda *args: None)
     request = urllib.request.Request(
         API_URL,
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -202,9 +244,14 @@ def _post(body, key):
     )
     for attempt in range(RETRIES + 1):
         retry_after = None
+        if attempt:
+            progress("retry", attempt)
+        progress("connecting")
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT, context=_ssl_context()) as r:
-                return r.status, json.loads(r.read().decode("utf-8"))
+                status, payload = _read_stream(r, progress)
+            if status == 200 or attempt == RETRIES:
+                return status, payload
         except urllib.error.HTTPError as e:
             try:
                 payload = json.loads(e.read().decode("utf-8"))
@@ -226,10 +273,11 @@ def _post(body, key):
         time.sleep(delay)
 
 
-def make_plan(dump, tasks, settings, today=None, now=None, mood="normal"):
+def make_plan(dump, tasks, settings, today=None, now=None, mood="normal", progress=None):
     """Ask Claude to parse `dump` and schedule everything. Returns the raw JSON dict.
 
-    Blocking network call — run it off the UI thread.
+    Blocking network call — run it off the UI thread. progress: see _post (it is
+    called on this background thread).
     """
     today = today or date.today()
     now = now or datetime.now()
@@ -242,6 +290,7 @@ def make_plan(dump, tasks, settings, today=None, now=None, mood="normal"):
     body = {
         "model": MODEL,
         "max_tokens": 16000,
+        "stream": True,  # long answer: streaming avoids timeouts and shows progress
         "fallbacks": "default",  # if a safety classifier declines, another model takes over
         "system": SYSTEM_PROMPT,
         "output_config": {
@@ -254,7 +303,7 @@ def make_plan(dump, tasks, settings, today=None, now=None, mood="normal"):
         }],
     }
     try:
-        status, response = _post(body, key)
+        status, response = _post(body, key, progress)
     except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError):
         raise PlanError("連不上 Claude，請檢查網路連線。")
 

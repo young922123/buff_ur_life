@@ -17,7 +17,9 @@ from pathlib import Path
 import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
-from . import android_pet, assets, pet, pet_overlay
+from . import android_pet, assets, notify, pet, pet_overlay
+from .mood_scene import MoodScene
+from .tutorial import Tutorial
 from . import theme as themes
 from .ai import PlanError, apply_plan, make_plan
 from .calendar_view import DayBlock, MonthView
@@ -28,7 +30,7 @@ from .settings_widgets import (
 )
 from .storage import Store
 from .widgets import (
-    ArrowHeader, Drawn, Heading, NavBar, PetView, Pill, RoundButton, DesktopPet, Segmented,
+    AIProgress, ArrowHeader, Drawn, Heading, NavBar, PetView, Pill, RoundButton, DesktopPet, Segmented,
     Painter, TaskCard, font, pause_warming, warm_up,
 )
 
@@ -151,6 +153,9 @@ class BuffUrLife(toga.App):
         if self.floating_pet():
             self.desk_pet.start(shown=self.page != HOME)
         self.loop.create_task(self.reminder_loop())
+        self.loop.call_later(1.0, self.update_notifications)
+        if not self.store.settings.get("tutorial_done"):
+            self.show_tutorial()  # first launch
 
     # ------------------------------------------------------------ helpers
 
@@ -303,6 +308,7 @@ class BuffUrLife(toga.App):
             pet_view.stop_animation()
         self.t = themes.get(self.store.settings["theme"])
         self.status_labels = []
+        self.ai_progress_views = []  # the AI progress cards (新增 page, 週計劃)
         self._wrapped = {}  # labels to re-wrap when the page width changes
         self.pages = [
             self.build_home(), self.build_schedule(), self.build_add(),
@@ -352,9 +358,10 @@ class BuffUrLife(toga.App):
                                                background_color=self.t["bg"])))
         self.desk_pet.RUN_TIME = self.RUN_TIME
         Drawn.on_swipe = self.swipe_page
-        self.main_window.content = toga.Box(
+        self.root_box = toga.Box(
             children=rows, style=Pack(direction=COLUMN, background_color=self.t["bg"]),
         )
+        self.main_window.content = self.root_box
         if self.floating_pet():
             self.desk_pet.attach(self.nav.canvas, self.pet_view)
         # on_resize fires before toga lays the window out again, so measure a tick later
@@ -396,6 +403,10 @@ class BuffUrLife(toga.App):
         self.stop_slide(snap=False)
         old, self.page = self.page, index
         self.nav.select(index)
+        if old == ADD and index != ADD:
+            # finished work on 新增 isn't kept: reset it once the slide is over (not
+            # during it, so the slide doesn't stutter)
+            self.loop.call_later(self.SLIDE_TIME + 0.1, self.reset_add_page)
         if index != old:
             if self.floating_pet():
                 # home page moves this far during the slide (for the cat to land on it)
@@ -494,7 +505,9 @@ class BuffUrLife(toga.App):
         # scrolling settles.
         self.free_scroll = True
         Drawn.page_dragger = None
-        if not self.install_touch_paging():
+        if self.install_touch_paging():
+            self.pager.on_scroll = self.on_pager_drift
+        else:
             self.pager.on_scroll = self.on_pager_scroll
 
         def move(offset):
@@ -595,6 +608,8 @@ class BuffUrLife(toga.App):
                 # A swipe that starts on a card / canvas never shows us its DOWN: the
                 # scroll view only takes the touch over (intercepts) once the finger has
                 # moved sideways. So start tracking on whichever event comes first.
+                app.finger_down = action not in (MotionEvent.ACTION_UP,
+                                                 MotionEvent.ACTION_CANCEL)
                 if action == MotionEvent.ACTION_DOWN or self.tracker is None:
                     if self.tracker is not None:
                         self.tracker.recycle()
@@ -625,8 +640,66 @@ class BuffUrLife(toga.App):
         hsv.setOnTouchListener(self._pager_touch)
         return True
 
+    def on_pager_drift(self, widget, **kwargs):
+        """Android: the pages moved sideways. Fine during a swipe or our own slide; any
+        other move is Android scrolling a focused text box into view (e.g. the 新增
+        page's input after the editor closed), so put the current page back."""
+        if getattr(self, "slide_task", None) is None and not getattr(self, "finger_down", False):
+            self.debounce("drift", 0.12, self.fix_drift)
+
+    def fix_drift(self):
+        if (getattr(self, "slide_task", None) is None and not getattr(self, "finger_down", False)
+                and abs(self.pager.horizontal_position - self.page * self.page_width) > 1):
+            self.stop_slide()  # snap back onto the page we are on
+
+    def hide_keyboard(self):
+        """Android: close the on-screen keyboard and drop the text focus, so Android
+        doesn't move it to (and scroll over to) a text box on another page."""
+        try:
+            import toga as _toga
+            from android.content import Context
+
+            activity = _toga.App.app._impl.native
+            view = activity.getCurrentFocus()
+            if view is None:
+                return
+            imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE)
+            imm.hideSoftInputFromWindow(view.getWindowToken(), 0)
+            view.clearFocus()
+        except ImportError:
+            pass  # not Android
+
+    # ------------------------------------------------------------ 使用教學
+
+    def show_tutorial(self):
+        """Show the tutorial in place of the app (first launch, or from the settings)."""
+        if getattr(self, "tutorial", None) is not None:
+            return
+        self.tutorial = Tutorial(self.t, self.store.settings["pet"], self.close_tutorial)
+        # mouse drags / swipes turn the tutorial's cards, not the (hidden) pages
+        self._saved_dragger, Drawn.page_dragger = Drawn.page_dragger, None
+        if self.floating_pet():
+            self.desk_pet.set_shown(False)
+        self.main_window.content = self.tutorial.box
+
+    def close_tutorial(self):
+        self.tutorial = None
+        self.store.settings["tutorial_done"] = True
+        self.store.save()
+        Drawn.page_dragger = getattr(self, "_saved_dragger", None)
+        self.main_window.content = self.root_box
+        if self.floating_pet():
+            self.desk_pet.set_shown(self.page != HOME)
+        self.loop.call_soon(lambda: (self.fit_pages(force=True),
+                                     self.show_page(self.page, animate=False)))
+
+    # ------------------------------------------------------------ 換頁
+
     def swipe_page(self, step):
         """左滑 (step=+1) 到下一頁、右滑 (step=-1) 到上一頁；寵物跟著跑過去。"""
+        if getattr(self, "tutorial", None) is not None:
+            self.tutorial.go(step)  # swiping through the tutorial's cards
+            return
         index = self.page + step
         if 0 <= index < len(self.pages):
             self.show_page(index)
@@ -660,6 +733,12 @@ class BuffUrLife(toga.App):
         return items_on(self.store.tasks, self.today)
 
     def refresh_home(self, rebuild_cards=True):
+        # tasks changed (or the day did): refresh the phone's reminder texts, a moment later
+        if getattr(self, "loop", None) is not None and getattr(self, "_impl", None) is not None:
+            self.debounce("notify", 1.0, self.update_notifications)
+        self._refresh_home(rebuild_cards)
+
+    def _refresh_home(self, rebuild_cards=True):
         items = self.today_items()
         flex = [x for x in items if x.kind == "flex"]
         done = sum(x.done for x in flex)
@@ -755,8 +834,10 @@ class BuffUrLife(toga.App):
         week_status = self.label("", 11, color=self.t["sub"], align=CENTER)
         self.status_labels.append(week_status)
         self.week_box = self.column(gap=10)
+        week_progress = AIProgress(self.t)
+        self.ai_progress_views.append(week_progress)
         self.week_box.add(self.week_header.canvas, self.week_days, self.week_unscheduled,
-                          self.centered(replan.canvas), week_status)
+                          self.centered(replan.canvas), week_progress.canvas, week_status)
 
         # 月計劃
         # tapping a day (or one of its chips) shows that day under the calendar
@@ -831,9 +912,9 @@ class BuffUrLife(toga.App):
         # bring the day into view (on a phone it's below the calendar); after the layout
         self.loop.call_later(0.05, self.reveal, self.agenda)
 
-    def reveal(self, widget, room=160):
-        """Scroll the schedule page so the top of `widget` (and `room` px of it) shows."""
-        scroll = self.scrolls[SCHEDULE]
+    def reveal(self, widget, room=160, page=SCHEDULE):
+        """Scroll `page` so the top of `widget` (and `room` px of it) shows."""
+        scroll = self.scrolls[page]
         try:
             top = widget.layout.absolute_content_top - scroll.content.layout.absolute_content_top
             seen = scroll.layout.content_height
@@ -864,16 +945,31 @@ class BuffUrLife(toga.App):
                   on_press=lambda w: asyncio.ensure_future(self.on_dump()))
         add_status = self.label("", 11, color=self.t["sub"], align=CENTER)
         self.status_labels.append(add_status)
+        add_progress = AIProgress(self.t)
+        self.ai_progress_views.append(add_progress)
         self.add_body = self.column(gap=8)
         page.add(
             Pill(self.t, "新增行程", height=56, size=20).canvas,
             self.dump_input,
             self.mic_block(self.dump_input, self.t["accent"]),
             self.centered(go.canvas),
+            add_progress.canvas,
             add_status,
             self.add_body,
         )
         return page
+
+    def reset_add_page(self):
+        """After leaving 新增: if it shows finished results (a confirmed AI plan, a saved
+        task), put it back to its starting form. An unconfirmed AI draft or an open
+        editor is unfinished work and stays; so does text typed but not sent yet."""
+        if self.page == ADD or self.pending_plan is not None or self.editing_in(ADD):
+            return
+        if not (self.last_new or self.plan_warnings):
+            return  # already blank
+        self.last_new, self.plan_warnings = [], []
+        self.refresh_add()
+        self.scrolls[ADD].vertical_position = 0
 
     def add_page_state(self):
         """Everything the 新增 page's results list shows (to skip needless rebuilds)."""
@@ -894,20 +990,18 @@ class BuffUrLife(toga.App):
         self._add_state = state
         self.add_body.clear()
         is_pending = self.pending_plan is not None
-        heading = "AI 整理草稿（尚未加入行程）" if is_pending else "AI 整理結果"
-        self.add_body.add(self.label(heading, 13, color=self.t["sub"], align=CENTER,
-                                     margin_top=6))
         if is_pending:
             results = self.pending_plan.new_tasks
         else:
             by_id = {x.id: x for x in self.store.tasks}
             results = [by_id[i] for i in self.last_new if i in by_id]
-        if not results:
-            message = (
-                "這次沒有新增任務；若有既有行程調整，會列在下方。"
-                if is_pending else "把事情丟進上面的框框，按「AI 整理並排程」"
-            )
-            self.add_body.add(self.label(message, 11, color=self.t["sub"], align=CENTER))
+        if is_pending or results:  # no "AI 整理結果" heading over nothing
+            heading = "AI 整理草稿（尚未加入行程）" if is_pending else "AI 整理結果"
+            self.add_body.add(self.label(heading, 13, color=self.t["sub"], align=CENTER,
+                                         margin_top=6))
+        if is_pending and not results:
+            self.add_body.add(self.label("這次沒有新增任務，只有調整既有任務的時間（列在下方）",
+                                         11, color=self.t["sub"], align=CENTER))
         for task in results:
             sub = subtitle(task, self.today)
             if task.kind == "flex":
@@ -941,9 +1035,16 @@ class BuffUrLife(toga.App):
                 style=Pack(direction=ROW, gap=8, margin_top=8),
             ))
         if not is_pending:
-            plus = RoundButton(self.t, "plus", 64, self.t["accent"],
-                               lambda w: self.open_editor(None))
-            self.add_body.add(self.centered(plus.canvas))
+            # the other way to add something: one item by hand, no AI (a labelled button,
+            # not a bare "+", so it's clear what it does)
+            manual = Pill(self.t, "＋ 自己新增一個任務 / 行程", height=48, size=14, width=290,
+                          on_press=lambda w: self.open_editor(None))
+            self.add_body.add(
+                self.label("—— 或 ——", 11, color=self.t["sub"], align=CENTER, margin_top=12),
+                self.centered(manual.canvas),
+                self.label("不用 AI：自己填標題、日期和時間，馬上加進行程", 10,
+                           color=self.t["sub"], align=CENTER),
+            )
 
     async def on_dump(self):
         if self.pending_plan is not None:
@@ -959,6 +1060,15 @@ class BuffUrLife(toga.App):
             return
         plan = await self.run_ai(text, defer=True)
         if plan is None:
+            return
+        if not plan.new_tasks and not self.pending_existing_ids:
+            # nothing to add or move: no empty draft; give the text back to rephrase
+            self.pending_plan = None
+            self.pending_existing_tasks, self.pending_original_tasks = [], []
+            self.plan_warnings = plan.warnings
+            self.dump_input.value = text
+            self.status("AI 沒有從這段內容找到要新增的任務，換個說法再試試")
+            self.refresh()
             return
         self.pending_dump = text
         self.dump_input.value = ""
@@ -982,22 +1092,30 @@ class BuffUrLife(toga.App):
             ))
             return None
         self.busy = True
-        self.status("🐾 AI 正在幫你整理、排程……")
+        self.status("")  # the progress card says what's happening
         self.pet_view.show("讓我想想喔……", "normal")
         settings, mood, today, now = dict(self.store.settings), self.mood, self.today, datetime.now()
         original_tasks = copy.deepcopy(self.store.tasks) if defer else None
         tasks = copy.deepcopy(self.store.tasks) if defer else list(self.store.tasks)
+        loop = asyncio.get_running_loop()
+        self.start_ai_progress()
+
+        def progress(stage, arg=None):  # called on the request's background thread
+            loop.call_soon_threadsafe(self.ai_progress_step, stage, arg)
+
         try:
-            data = await asyncio.get_running_loop().run_in_executor(
-                None, lambda: make_plan(dump, tasks, settings, today, now, mood)
+            data = await loop.run_in_executor(
+                None, lambda: make_plan(dump, tasks, settings, today, now, mood, progress)
             )
         except PlanError as e:
+            self.stop_ai_progress()
             self.status("")
             self.refresh_home()
             await self.main_window.dialog(toga.ErrorDialog("AI 排程失敗", str(e)))
             return None
         finally:
             self.busy = False
+        self.finish_ai_progress()
         if defer:
             plan = apply_plan(data, tasks, today)
             self.pending_plan = plan
@@ -1029,12 +1147,61 @@ class BuffUrLife(toga.App):
         self.refresh()
         return plan
 
+    # ---- AI progress cards
+
+    def start_ai_progress(self):
+        now = asyncio.get_running_loop().time()
+        for view in getattr(self, "ai_progress_views", []):
+            view.start(now)
+        self.ai_progress_step("prepare")
+
+        async def ticker():  # keep the bar moving while Claude thinks
+            while self.busy:
+                now = asyncio.get_running_loop().time()
+                for view in getattr(self, "ai_progress_views", []):
+                    if view.canvas.window is not None:
+                        view.tick(now)
+                await asyncio.sleep(0.1)
+        asyncio.get_running_loop().create_task(ticker())
+
+    def ai_progress_step(self, stage, arg=None):
+        """A stage reported by the AI request (see ai._post)."""
+        if stage == "prepare":
+            step = (0, "整理你的內容…")
+        elif stage == "connecting":
+            step = (1, "連線到 Claude…")
+        elif stage == "retry":
+            step = (1, f"連線不太穩，重試第 {arg} 次…")
+        elif stage == "thinking":
+            step = (2, "AI 正在想怎麼排…")
+        elif stage == "writing":
+            found = (arg or "").count('"title"')  # one per task it has written so far
+            step = (3, f"已整理出 {found} 件事…" if found else "開始寫出排程…")
+        else:
+            return
+        for view in getattr(self, "ai_progress_views", []):
+            view.step(*step)
+
+    def finish_ai_progress(self):
+        for view in getattr(self, "ai_progress_views", []):
+            view.step(len(view.STEPS) - 1, "完成！")
+            view.fraction = 1.0
+            view.redraw()
+        asyncio.get_running_loop().call_later(1.2, self.stop_ai_progress)
+
+    def stop_ai_progress(self):
+        if self.busy:
+            return  # a new run started meanwhile
+        for view in getattr(self, "ai_progress_views", []):
+            view.stop()
+
     def confirm_pending_plan(self, widget=None):
         if self.pending_plan is None:
             return
         originals = {task.id: task for task in self.pending_original_tasks}
         updates = {task.id: task for task in self.pending_existing_tasks}
         current = {task.id: task for task in self.store.tasks}
+        moved = 0
         for task_id, proposal in updates.items():
             if task_id not in self.pending_existing_ids:
                 continue
@@ -1047,6 +1214,7 @@ class BuffUrLife(toga.App):
             for field_name in Task.__dataclass_fields__:
                 if field_name not in ("id", "done"):
                     setattr(existing, field_name, getattr(proposal, field_name))
+            moved += 1
         plan = self.pending_plan
         self.store.tasks.extend(plan.new_tasks)
         if plan.pet_message:
@@ -1058,7 +1226,10 @@ class BuffUrLife(toga.App):
         self.pending_existing_ids = set()
         self.pending_dump = ""
         self.store.save()
-        self.status("已確認，任務已加入行程")
+        added = len(plan.new_tasks)
+        parts = ([f"已加入 {added} 個任務"] if added else []) + (
+            [f"調整了 {moved} 個既有任務的時間"] if moved else [])
+        self.status("、".join(parts) if parts else "沒有需要加入或調整的任務")
         self.refresh()
 
     def cancel_pending_plan(self, widget=None):
@@ -1182,6 +1353,7 @@ class BuffUrLife(toga.App):
 
         refreshed: the app has just rebuilt every page (after a save / delete).
         """
+        self.hide_keyboard()
         if getattr(self, "editor_host", ADD) == SCHEDULE:
             self.editor_host = ADD
             if not refreshed:
@@ -1243,6 +1415,7 @@ class BuffUrLife(toga.App):
             self.last_new.append(task.id)
         self.store.save()
         self.editing = None
+        self.hide_keyboard()  # before the editor's text boxes are removed
         self.refresh()
         self.finish_editor(refreshed=True)
         if task.kind == "flex" and not task.day:
@@ -1268,6 +1441,7 @@ class BuffUrLife(toga.App):
             self.store.remove(task.id)
             self.store.save()
             self.editing = None
+            self.hide_keyboard()
             self.refresh()
             self.finish_editor(refreshed=True)
 
@@ -1284,6 +1458,8 @@ class BuffUrLife(toga.App):
                                 fg=t["accent_text"],
                                 on_press=lambda w: asyncio.ensure_future(self.on_mood_submit()))
         self.mood_reply = self.label("", 12, color=t["sub"], align=CENTER)
+        # the jar with a marble per good memory / the trash can (animated on submit)
+        self.mood_scene = MoodScene(t)
         self.mood_body = self.column(gap=8)
         page.add(seg.canvas, self.mood_prompt, self.mood_input,
                  self.mic_block(self.mood_input, t["accent"]),
@@ -1302,6 +1478,8 @@ class BuffUrLife(toga.App):
         # (Canvas text can't draw color emoji like 🫙 on Windows, so plain text here)
         self.mood_button.set_text("放進罐罐" if good else "揉一揉丟掉")
         self.mood_body.clear()
+        self.mood_body.add(self.mood_scene.canvas)
+        self.mood_scene.show("jar" if good else "trash", len(self.store.jar))
         if not good:
             self.mood_body.add(self.label(
                 "寫下來、丟掉，就不會一直在腦袋裡轉了。\n這裡的內容不會被儲存。",
@@ -1341,9 +1519,14 @@ class BuffUrLife(toga.App):
             self.set_text(self.mood_reply,
                           f"{self.store.settings['pet_name']}：{pet.emotion_reply(pet_type, True)}")
             self.refresh_mood()
+            self.mood_scene.drop_marble()  # a new marble falls into the jar
+            self.loop.call_later(0.05, self.reveal, self.mood_scene.canvas, 200, MOOD)
             return
         self.set_text(self.mood_reply,
                       f"{self.store.settings['pet_name']}：{pet.emotion_reply(pet_type, False)}")
+        self.mood_scene.throw_paper()  # crumpled up and into the trash can
+        self.loop.call_later(0.05, self.reveal, self.mood_scene.canvas, 200, MOOD)
+        await asyncio.sleep(MoodScene.THROW_TIME + 0.5)  # let it land before asking
         if self.mood != "tired" and await self.main_window.dialog(toga.QuestionDialog(
             "今天輕鬆一點？", "要不要請 AI 把今天的任務減量，其他的往後挪？"
         )):
@@ -1406,7 +1589,14 @@ class BuffUrLife(toga.App):
             heading("行程偏好"), *(row.canvas for row in self.set_rows.values()), replan.canvas,
             heading("提醒設定"), remind.canvas,
             self.editable_row("remind_time", "通知時間", placeholder="21:00"),
-            self.label("（App 開著時會跳出提醒）", 10, color=t["sub"], margin_left=14),
+            *(
+                [self.label("時間到手機會收到通知，App 沒打開也會", 10, color=t["sub"],
+                            margin_left=14),
+                 ValueRow(t, "傳送測試通知", icon=None, center=True,
+                          on_press=self.on_test_notification).canvas]
+                if notify.supported() else
+                [self.label("（App 開著時會跳出提醒）", 10, color=t["sub"], margin_left=14)]
+            ),
             heading("隱私與資料"),
             self.editable_row("api_key", "Claude API key", password=True, live=False,
                               placeholder="sk-ant-…（空白 = 用 ANTHROPIC_API_KEY）"),
@@ -1419,6 +1609,8 @@ class BuffUrLife(toga.App):
                      on_press=lambda: self.on_clear_done(None)).canvas,
             ValueRow(t, "清除全部資料", icon=None, danger=True,
                      on_press=lambda: asyncio.ensure_future(self.on_clear_all())).canvas,
+            heading("說明"),
+            ValueRow(t, "使用教學", icon=None, center=True, on_press=self.show_tutorial).canvas,
         )
         return page
 
@@ -1475,6 +1667,13 @@ class BuffUrLife(toga.App):
 
     def set_setting(self, key, value):
         """Save one setting as soon as it changes (everything except the API key)."""
+        self._set_setting(key, value)
+        if key in ("remind_on", "remind_time", "pet_name"):
+            if key == "remind_on" and value:
+                notify.ask_permission()  # Android 13+: "allow notifications?"
+            self.update_notifications()
+
+    def _set_setting(self, key, value):
         s = self.store.settings
         if key in ("pet_name", "user_name"):
             value = value.strip()
@@ -1591,9 +1790,42 @@ class BuffUrLife(toga.App):
 
     # ------------------------------------------------------------ 提醒
 
+    def reminder_body(self, day):
+        """The reminder text for `day`: what's still to do (and the fixed events)."""
+        left = [x for x in items_on(self.store.tasks, day) if not x.done or x.kind == "fixed"]
+        if not left:
+            return "今天的事都做完了，好好休息！"
+        return f"今天有 {len(left)} 件事：\n" + "\n".join(
+            f"• {x.time} {x.title}" if x.time else f"• {x.title}" for x in left)
+
+    def update_notifications(self):
+        """Phone: hand the reminder time and the coming days' texts to the notification
+        alarm (it fires even when the app is closed). Desktop: nothing to do."""
+        if not notify.supported():
+            return
+        try:
+            bodies = {d: self.reminder_body(d) for d in notify.upcoming_days(self.today)}
+            notify.update(self.store.settings, bodies,
+                          f"{self.store.settings['pet_name']} 提醒你")
+        except Exception:
+            traceback.print_exc()
+
+    def on_test_notification(self):
+        if not notify.has_permission():
+            notify.ask_permission()
+            self.show_setting_status("請先允許「輕日常」傳送通知，再按一次", error=True)
+            return
+        self.update_notifications()
+        notify.test()
+        self.show_setting_status("已送出測試通知，看看手機的通知欄 ✓")
+
     async def reminder_loop(self):
+        """Desktop: a reminder dialog at the set time while the app is open. (On the
+        phone the notification does this, even with the app closed.)"""
         while True:
             await asyncio.sleep(20)
+            if notify.supported():
+                continue
             s = self.store.settings
             now = datetime.now()
             if not s["remind_on"] or now.strftime("%H:%M") != s["remind_time"]:
@@ -1601,14 +1833,9 @@ class BuffUrLife(toga.App):
             if self.reminded == now.date():
                 continue
             self.reminded = now.date()
-            left = [x for x in self.today_items() if not x.done or x.kind == "fixed"]
-            if left:
-                body = "\n".join(f"• {x.time} {x.title}" if x.time else f"• {x.title}"
-                                 for x in left)
-            else:
-                body = "今天的事都做完了，好好休息！"
             await self.main_window.dialog(toga.InfoDialog(
-                f"{self.store.settings['pet_name']} 提醒你 · 週{WEEKDAY_CN[now.weekday()]}", body
+                f"{self.store.settings['pet_name']} 提醒你 · 週{WEEKDAY_CN[now.weekday()]}",
+                self.reminder_body(now.date()),
             ))
 
 

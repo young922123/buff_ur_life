@@ -16,6 +16,7 @@ DEFAULT_SETTINGS = {
     "day_end": 22,
     "remind_on": False,
     "remind_time": "21:00",
+    "tutorial_done": False,  # the 使用教學 has been seen (shown on first launch)
     "theme": DEFAULT_THEME,
     "api_key": "",  # 留空 = 用環境變數 ANTHROPIC_API_KEY
     "user_name": "@buffurlife",  # 設定頁上方的名字
