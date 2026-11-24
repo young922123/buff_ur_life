@@ -18,6 +18,7 @@ import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
 from . import android_pet, assets, notify, pet, pet_overlay
+from .batching import batch_layout, batched, set_widths_with_one_layout
 from .mood_scene import MoodScene
 from .tutorial import Tutorial
 from . import theme as themes
@@ -142,6 +143,8 @@ class BuffUrLife(toga.App):
         self.pending_existing_tasks = []
         self.pending_original_tasks = []
         self.pending_existing_ids = set()
+        self.pending_deletions = []  # [(task, reason)] the AI's draft wants to delete
+        self.pending_delete_ids = set()  # of those, the ones still switched on
         self.pending_dump = ""
         self.editing = None  # (task, is_new) while the editor is open
         self.busy = False
@@ -364,8 +367,11 @@ class BuffUrLife(toga.App):
         self.main_window.content = self.root_box
         if self.floating_pet():
             self.desk_pet.attach(self.nav.canvas, self.pet_view)
-        # on_resize fires before toga lays the window out again, so measure a tick later
-        self.main_window.on_resize = lambda window, **kw: self.loop.call_soon(self.fit_pages)
+        # on_resize fires before toga lays the window out again, so measure a moment later;
+        # while the user is still dragging the window edge, wait until they pause (re-fitting
+        # five pages on every intermediate size is what made resizing crawl)
+        self.main_window.on_resize = lambda window, **kw: self.debounce(
+            "fit", self.RESIZE_SETTLE, self.fit_pages)
         self.refresh()
         self.fit_pages(force=True)  # put the new track on the current page
         self.show_page(self.page, animate=False)
@@ -374,6 +380,8 @@ class BuffUrLife(toga.App):
     def scroll(self):
         """The current page's scroll container."""
         return self.scrolls[self.page]
+
+    RESIZE_SETTLE = 0.12  # s without window-size changes before the pages are re-fitted
 
     def fit_pages(self, force=False):
         """Make every page exactly as wide as the window (after a resize, too)."""
@@ -385,9 +393,9 @@ class BuffUrLife(toga.App):
         # the running page slide, so pages jumped instead of sliding.
         if width != self.page_width:
             self.page_width = width
-            for scroll in self.scrolls:
-                scroll.style.width = width
-            self.rewrap_labels()
+            set_widths_with_one_layout(self.scrolls, width)
+            with batch_layout():
+                self.rewrap_labels()
             force = True
         if force:
             self.stop_slide()
@@ -488,10 +496,15 @@ class BuffUrLife(toga.App):
                     panel.Location = Point(x, 0)
                     panel.Update()  # paint what just slid into view now, not frames later
 
-            refreshed = impl.refreshed
-
             def keep_place():
-                refreshed()
+                # Toga's own ScrollContainer.refreshed() expects a horizontal scroll bar
+                # (the track is wider than the window): it shrinks the pages' height by
+                # the bar, lays all five pages out again, then restores the height -- so
+                # every resize laid every page out two or three times, and the pages lost
+                # ~17 px at the bottom. There is no scroll bar here (AutoScroll is off and
+                # the panel is moved by hand), so just size the panel and put it back.
+                layout = self.pager.content.layout
+                impl.apply_layout(layout.width, 0)  # full track width, window height
                 move(self.offset)
 
             impl.refreshed = keep_place
@@ -704,6 +717,7 @@ class BuffUrLife(toga.App):
         if 0 <= index < len(self.pages):
             self.show_page(index)
 
+    @batched  # one layout pass per page, not one per added / removed widget
     def refresh(self):
         self.refresh_home()
         self.refresh_schedule()
@@ -732,6 +746,7 @@ class BuffUrLife(toga.App):
     def today_items(self):
         return items_on(self.store.tasks, self.today)
 
+    @batched  # one layout pass per page, not one per added / removed widget
     def refresh_home(self, rebuild_cards=True):
         # tasks changed (or the day did): refresh the phone's reminder texts, a moment later
         if getattr(self, "loop", None) is not None and getattr(self, "_impl", None) is not None:
@@ -865,6 +880,7 @@ class BuffUrLife(toga.App):
         self.month_view.shift(step)
         self.month_header.set_text(self.month_view.title)
 
+    @batched  # one layout pass per page, not one per added / removed widget
     def refresh_schedule(self):
         if self.editing_in(SCHEDULE):
             return  # the editor is showing here; rebuilt when it closes
@@ -877,6 +893,7 @@ class BuffUrLife(toga.App):
             self.month_view.redraw()
             self.refresh_agenda()
 
+    @batched  # one layout pass per page, not one per added / removed widget
     def refresh_week(self):
         end = self.week_start + timedelta(days=6)
         self.week_header.set_text(
@@ -924,6 +941,7 @@ class BuffUrLife(toga.App):
         except Exception:
             pass  # not laid out yet: leave the scroll alone
 
+    @batched  # one layout pass per page, not one per added / removed widget
     def refresh_agenda(self):
         """The selected day of the 月計劃, shown like a day of the 週計劃 (all its items)."""
         day = self.month_view.selected
@@ -977,10 +995,13 @@ class BuffUrLife(toga.App):
         try:
             return repr((self.pending_plan, self.pending_existing_tasks,
                          sorted(self.pending_existing_ids), self.last_new, shown,
+                         [(t.id, r) for t, r in getattr(self, "pending_deletions", [])],
+                         sorted(getattr(self, "pending_delete_ids", ())),
                          self.plan_warnings, self.today))
         except Exception:
             return None  # can't tell: always rebuild
 
+    @batched  # one layout pass per page, not one per added / removed widget
     def refresh_add(self, force=True):
         if self.editing_in(ADD):
             return
@@ -1000,7 +1021,7 @@ class BuffUrLife(toga.App):
             self.add_body.add(self.label(heading, 13, color=self.t["sub"], align=CENTER,
                                          margin_top=6))
         if is_pending and not results:
-            self.add_body.add(self.label("這次沒有新增任務，只有調整既有任務的時間（列在下方）",
+            self.add_body.add(self.label("這次沒有新增任務，AI 的其他建議列在下方",
                                          11, color=self.t["sub"], align=CENTER))
         for task in results:
             sub = subtitle(task, self.today)
@@ -1024,6 +1045,12 @@ class BuffUrLife(toga.App):
                         self.t, task, subtitle(task, self.today), on_check=self.open_editor,
                         on_open=self.open_editor, mode="edit",
                     ).canvas)
+        if is_pending and self.pending_deletions:
+            self.add_body.add(self.label("AI 建議刪除的行程", 12, bold=True))
+            self.add_body.add(self.label("確認後才會刪除；不想刪的，把開關關掉就會保留", 10,
+                                         color=self.t["sub"]))
+            for task, reason in self.pending_deletions:
+                self.add_body.add(self.deletion_row(task, reason))
         for w in self.plan_warnings:
             self.add_body.add(self.label(f"⚠ {w}", 11, color="#C0392B"))
         if is_pending:
@@ -1046,6 +1073,34 @@ class BuffUrLife(toga.App):
                            color=self.t["sub"], align=CENTER),
             )
 
+    def deletion_row(self, task, reason):
+        """One suggested deletion in the draft: what, when, why, and a 刪除 switch."""
+        t = self.t
+        when = ""
+        if task.day and task.weekly:
+            weekday = WEEKDAY_CN[date.fromisoformat(task.day).weekday()]
+            when = f"每週{weekday} {task.time or ''}".strip() + "（以後每週的都會一起刪）"
+        elif task.day:
+            when = f"{fmt_day(task.day)} {task.time or ''}".strip()
+        lines = f"「{task.title}」" + (f"  {when}" if when else "") + (
+            f"\n原因：{reason}" if reason else "")
+
+        def toggle(widget):
+            if widget.value:
+                self.pending_delete_ids.add(task.id)
+            else:
+                self.pending_delete_ids.discard(task.id)
+
+        switch = toga.Switch("刪除這項", value=task.id in self.pending_delete_ids,
+                             on_change=toggle,
+                             style=Pack(color=t["title"], background_color=t["card"]))
+        label = toga.Label("", style=Pack(font_size=12, color=t["title"],
+                                          background_color=t["card"]))
+        self.set_text(label, lines, 12, indent=32)
+        return toga.Box(children=[label, switch],
+                        style=Pack(direction=COLUMN, gap=6, margin=(10, 16),
+                                   background_color=t["card"]))
+
     async def on_dump(self):
         if self.pending_plan is not None:
             await self.main_window.dialog(toga.InfoDialog(
@@ -1061,10 +1116,11 @@ class BuffUrLife(toga.App):
         plan = await self.run_ai(text, defer=True)
         if plan is None:
             return
-        if not plan.new_tasks and not self.pending_existing_ids:
+        if not plan.new_tasks and not self.pending_existing_ids and not plan.deletions:
             # nothing to add or move: no empty draft; give the text back to rephrase
             self.pending_plan = None
             self.pending_existing_tasks, self.pending_original_tasks = [], []
+            self.pending_deletions, self.pending_delete_ids = [], set()
             self.plan_warnings = plan.warnings
             self.dump_input.value = text
             self.status("AI 沒有從這段內容找到要新增的任務，換個說法再試試")
@@ -1127,6 +1183,8 @@ class BuffUrLife(toga.App):
                 if task.id in originals
                 and (task.day, task.time) != (originals[task.id].day, originals[task.id].time)
             }
+            self.pending_deletions = plan.deletions
+            self.pending_delete_ids = {task.id for task, _ in plan.deletions}
             self.plan_warnings = plan.warnings
             if plan.unscheduled:
                 plan.warnings.append(
@@ -1137,6 +1195,8 @@ class BuffUrLife(toga.App):
             return plan
 
         plan = apply_plan(data, self.store.tasks, today)
+        # (no draft to confirm here, so plan.deletions are ignored: the AI only deletes
+        # what the user confirms in a 新增 draft)
         self.store.tasks.extend(plan.new_tasks)
         if plan.pet_message:
             self.store.pet_message = {"day": today.isoformat(), "text": plan.pet_message}
@@ -1215,6 +1275,11 @@ class BuffUrLife(toga.App):
                 if field_name not in ("id", "done"):
                     setattr(existing, field_name, getattr(proposal, field_name))
             moved += 1
+        removed = 0
+        for task_id in self.pending_delete_ids:
+            if task_id in current:
+                self.store.remove(task_id)
+                removed += 1
         plan = self.pending_plan
         self.store.tasks.extend(plan.new_tasks)
         if plan.pet_message:
@@ -1224,12 +1289,15 @@ class BuffUrLife(toga.App):
         self.pending_existing_tasks = []
         self.pending_original_tasks = []
         self.pending_existing_ids = set()
+        self.pending_deletions = []  # [(task, reason)] the AI's draft wants to delete
+        self.pending_delete_ids = set()  # of those, the ones still switched on
         self.pending_dump = ""
         self.store.save()
         added = len(plan.new_tasks)
         parts = ([f"已加入 {added} 個任務"] if added else []) + (
-            [f"調整了 {moved} 個既有任務的時間"] if moved else [])
-        self.status("、".join(parts) if parts else "沒有需要加入或調整的任務")
+            [f"調整了 {moved} 個既有任務的時間"] if moved else []) + (
+            [f"刪除了 {removed} 個行程"] if removed else [])
+        self.status("、".join(parts) if parts else "沒有需要加入、調整或刪除的項目")
         self.refresh()
 
     def cancel_pending_plan(self, widget=None):
@@ -1239,6 +1307,8 @@ class BuffUrLife(toga.App):
         self.pending_existing_tasks = []
         self.pending_original_tasks = []
         self.pending_existing_ids = set()
+        self.pending_deletions = []  # [(task, reason)] the AI's draft wants to delete
+        self.pending_delete_ids = set()  # of those, the ones still switched on
         self.dump_input.value = self.pending_dump
         self.pending_dump = ""
         self.plan_warnings = []
@@ -1471,6 +1541,7 @@ class BuffUrLife(toga.App):
         self.set_text(self.mood_reply, "")
         self.refresh_mood()
 
+    @batched  # one layout pass per page, not one per added / removed widget
     def refresh_mood(self):
         good = self.mood_tab == 0
         self.set_text(self.mood_prompt, "今天發生了什麼有趣的事?" if good else "有什麼不愉快的事情嗎?",

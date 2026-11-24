@@ -100,6 +100,36 @@ def _cache_canvas_paint():
     cls._buff_cached = True
 
 
+def _skip_unchanged_bounds():
+    """Windows: don't move / resize a native control to where it already is.
+
+    Toga lays out by calling set_bounds on every widget after every change; on WinForms
+    that's two slow .NET property sets (Size, then Location) per widget even when
+    nothing moved — about 20,000 calls (seconds) for one window resize. Now unchanged
+    bounds are skipped, and a real change is one SetBounds call.
+    """
+    try:
+        from toga_winforms.widgets import base as winforms_base
+    except ImportError:  # not running on Windows
+        return
+    cls = winforms_base.Widget
+    if getattr(cls, "_buff_bounds_patched", False):
+        return
+
+    def set_bounds(self, x, y, width, height):
+        scaled = tuple(self.scale_in(v) for v in (x, y, width, height))
+        if getattr(self, "_buff_bounds", None) == scaled:
+            return
+        self._buff_bounds = scaled
+        self.native.SetBounds(*scaled)
+
+    cls.set_bounds = set_bounds  # ScrollContainer etc. call this via super(): still fine
+    cls._buff_bounds_patched = True
+
+
+_skip_unchanged_bounds()
+
+
 def _schedule_warm():
     if not _warming["scheduled"]:
         _warming["scheduled"] = True
@@ -320,7 +350,25 @@ class Drawn:
         self._down = None
 
     def _resize(self, widget, width, height, **kwargs):
+        """Repaint at the new size: once, after the layout has settled.
+
+        One window resize makes Toga lay everything out several times, firing this many
+        times per canvas, mostly with the size it already has. Repainting each time
+        made resizing take seconds per step; now same-size calls are ignored and a burst
+        of real changes is drawn once, on the next loop tick.
+        """
+        if (width, height) == self.size:
+            return
         self.size = (width, height)
+        if not getattr(self, "_redraw_soon", False):
+            self._redraw_soon = True
+            try:
+                asyncio.get_event_loop().call_soon(self._resized)
+            except RuntimeError:  # no event loop (e.g. tests): draw right away
+                self._resized()
+
+    def _resized(self):
+        self._redraw_soon = False
         self.redraw()
 
     def _press(self, widget, x, y, **kwargs):

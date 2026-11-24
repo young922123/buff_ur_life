@@ -177,6 +177,34 @@ def test_relevant_tasks_skips_old_and_far_items():
     assert kept == [weekly, pending]
 
 
+def test_apply_plan_collects_deletions_without_removing():
+    club = Task("社團", kind="fixed", id="club", day="2026-11-06", time="18:30")
+    milk = Task("買牛奶", id="milk")
+    keep = Task("程設作業", id="keep")
+    reply = {
+        "new_tasks": [],
+        "schedule": [
+            {"id": "milk", "day": "2026-11-07", "time": "10:00"},  # deleted: not scheduled
+            {"id": "keep", "day": "2026-11-07", "time": "11:00"},
+        ],
+        "delete": [
+            {"id": "club", "reason": "社團取消了"},
+            {"id": "milk", "reason": "不用買了"},
+            {"id": "milk", "reason": "重複"},  # the same one twice counts once
+            {"id": "missing", "reason": "不存在的"},  # unknown ids are ignored
+        ],
+        "warnings": [],
+        "pet_message": "",
+    }
+    tasks = [club, milk, keep]
+    plan = apply_plan(reply, tasks, TODAY)
+
+    assert [(t.id, r) for t, r in plan.deletions] == [("club", "社團取消了"), ("milk", "不用買了")]
+    assert tasks == [club, milk, keep]  # nothing removed until the user confirms
+    assert milk.day is None and keep.day == "2026-11-07"
+    assert milk not in plan.unscheduled  # going away, so not "couldn't be scheduled"
+
+
 def test_apply_plan_creates_and_schedules():
     old = Task("程設作業", id="abc")
     pinned = Task("看牙醫準備", id="pin", day="2026-11-06", time="09:00", pinned=True)

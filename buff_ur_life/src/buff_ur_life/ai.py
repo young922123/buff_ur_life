@@ -48,7 +48,15 @@ SYSTEM_PROMPT = """你是「輕日常」App 裡的排程助理。使用者多半
 - 真的排不下就把 day 和 time 設為 null，並在 warnings 說明是哪件事、為什麼。
 - fixed 行程彼此時間重疊時，在 warnings 提醒。
 
-## 3. 其他
+## 3. 刪除（放進 delete）
+- 只有在 brain_dump 明確表示某個「已經存在的行程」不需要了，才刪除它：例如「明天社團取消了」「不用買牛奶了」「把週五的聚餐刪掉」「下週一不去看醫生了」。用它在 existing_tasks 裡的 id，reason 用一句繁體中文說明（15 字內），例如「社團取消了」。
+- 固定行程改時間（「社團改到週四晚上」）：刪掉舊的，再在 new_tasks 建一個新的；不要留下重複的。
+- 每週重複的課（weekly）刪掉會連同以後每一週一起刪；使用者只說「這週」不上的話，不要刪，改在 warnings 提醒他自己處理。
+- 不確定使用者指的是哪一個、或只是隨口提到，都不要刪，改在 warnings 說明。brain_dump 是空的就絕對不要刪任何東西。
+- 已經做完的事不要刪（那是完成，不是刪除）；排不下也不是刪除的理由。
+- 刪掉的不要再出現在 schedule 或 new_tasks。
+
+## 4. 其他
 - warnings：繁體中文，每則一句；沒有就給空陣列。
 - pet_message：使用者的寵物（看 pet）看完這份排程對主人說的一句話，25 字內，可愛、鼓勵、口語，用寵物的語氣（貓會「喵」、狗會「汪」、鸚鵡會「啾」）。
 """
@@ -87,15 +95,26 @@ ASSIGNMENT_SCHEMA = {
     "additionalProperties": False,
 }
 
+DELETE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    "required": ["id", "reason"],
+    "additionalProperties": False,
+}
+
 PLAN_SCHEMA = {
     "type": "object",
     "properties": {
         "new_tasks": {"type": "array", "items": NEW_TASK_SCHEMA},
         "schedule": {"type": "array", "items": ASSIGNMENT_SCHEMA},
+        "delete": {"type": "array", "items": DELETE_SCHEMA},
         "warnings": {"type": "array", "items": {"type": "string"}},
         "pet_message": {"type": "string"},
     },
-    "required": ["new_tasks", "schedule", "warnings", "pet_message"],
+    "required": ["new_tasks", "schedule", "delete", "warnings", "pet_message"],
     "additionalProperties": False,
 }
 
@@ -110,6 +129,9 @@ class Plan:
     warnings: list = field(default_factory=list)
     pet_message: str = ""
     unscheduled: list = field(default_factory=list)
+    # existing tasks the user asked to remove: [(task, reason)]. apply_plan doesn't
+    # remove them -- the app does, once the user confirms.
+    deletions: list = field(default_factory=list)
 
 
 def _task_for_prompt(t):
@@ -367,9 +389,15 @@ def apply_plan(data, tasks, today=None):
     )
 
     by_id = {t.id: t for t in tasks}
+    for item in data.get("delete", []):
+        t = by_id.get(item.get("id"))
+        if t is not None and all(t is not d for d, _ in plan.deletions):
+            plan.deletions.append((t, str(item.get("reason") or "").strip()))
+    deleted = {t.id for t, _ in plan.deletions}
+
     for item in data.get("schedule", []):
         t = by_id.get(item.get("id"))
-        if not t or t.kind != "flex" or t.done or t.pinned:
+        if not t or t.kind != "flex" or t.done or t.pinned or t.id in deleted:
             continue
         t.day = _valid_day(item.get("day"), today, hi)
         t.time = _valid_time(item.get("time")) if t.day else None
@@ -402,6 +430,7 @@ def apply_plan(data, tasks, today=None):
         plan.new_tasks.append(task)
 
     plan.unscheduled = [
-        t for t in list(tasks) + plan.new_tasks if t.kind == "flex" and not t.done and not t.day
+        t for t in list(tasks) + plan.new_tasks
+        if t.kind == "flex" and not t.done and not t.day and t.id not in deleted
     ]
     return plan
