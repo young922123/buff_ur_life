@@ -1,12 +1,17 @@
 """把寵物動畫的 GIF 拆成 PNG，給 App 的小貓用。
 
     pip install pillow
-    python tools/extract_transform_frames.py 變身.gif 跑跑.gif
+    python tools/extract_transform_frames.py 變身.gif 跑跑.gif [資料夾 主頁圖]
 
 變身.gif（例：IMG_8150）→ resources/pets/roll/：離開主頁時，主頁的大貓翻滾著變成
     左下角的小貓；回主頁時倒著播。
 跑跑.gif（例：IMG_8147）→ resources/pets/hop/：在其他頁之間換頁時，左下角的小貓跑一段；
     另外存一份左右翻轉的（left_*.png），往左（上一頁）換頁時用。第一格是平常坐著的樣子。
+
+不加後兩個參數就是賓士貓（resources/pets/roll/、hop/，主頁圖 阿奇/阿奇_正常狀態.PNG）。
+其他寵物給 resources/pets/ 底下的資料夾和主頁圖，例如小狗：
+    python tools/extract_transform_frames.py 小狗滾.gif 小狗跑.gif dog dog/static.png
+→ resources/pets/dog/roll/、resources/pets/dog/hop/（assets.PETS 裡的 "roll" / "hop"）。
 
 每一組都裁成同樣大小（所有格的聯集外框）。roll/frames.json 記下每一格裡貓實際
 佔的範圍（0–1 的比例），App 用它把第一格對齊主頁的貓、最後一格對齊左下角坐著的貓。
@@ -19,7 +24,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 PETS = Path(__file__).resolve().parent.parent / "src" / "buff_ur_life" / "resources" / "pets"
-TRANSFORM, HOP = PETS / "roll", PETS / "hop"
+CAT_HOME = "阿奇/阿奇_正常狀態.PNG"
 HEIGHT = 320  # px; drawn at up to ~200 px tall on the home page, extra for high-DPI
 
 
@@ -61,7 +66,8 @@ def clean(folder):
         old.unlink()
 
 
-def main(transform_gif, hop_gif):
+def main(transform_gif, hop_gif, folder="", home=CAT_HOME):
+    TRANSFORM, HOP = PETS / folder / "roll", PETS / folder / "hop"
     clean(HOP)
     hop = cropped(hop_gif)
     for i, im in enumerate(hop):
@@ -74,7 +80,7 @@ def main(transform_gif, hop_gif):
         im.save(TRANSFORM / f"{i}.png")
         info["frames"].append(fraction(solid_bbox(im), im.size))
     info["rest"] = fraction(solid_bbox(hop[0]), hop[0].size)  # the sitting corner cat
-    home = PETS / "阿奇" / "阿奇_正常狀態.PNG"
+    home = PETS / home
     if home.exists():  # the big cat on the home page, where the transform starts / ends
         with Image.open(home) as im:
             info["home"] = fraction(solid_bbox(im.convert("RGBA")), im.size)
@@ -84,6 +90,6 @@ def main(transform_gif, hop_gif):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 5):
         sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:])

@@ -814,13 +814,15 @@ class DesktopPet(Drawn):
     """像「桌面寵物」一樣待在左下角（導覽列正上方）的小貓。
 
     平常面向右、停在跑步動畫的第一格不動；換頁（左右滑或點導覽列）時原地跑一輪，
-    往下一頁朝右跑、往上一頁朝左跑（左右翻轉），跑完就朝那個方向坐著。動畫格來自 resources/pets/hop/。
+    往下一頁朝右跑、往上一頁朝左跑（左右翻轉），跑完就朝那個方向坐著。動畫格來自那隻寵物的
+    hop/ 資料夾（見 assets.PETS）。
     """
 
     RUN_TIME = 0.96  # s for one hop (the GIF's own pace); the app can override it
 
-    def __init__(self, t, size=120):
+    def __init__(self, t, size=120, pet_name=assets.DEFAULT_PET):
         super().__init__(t, height=size, width=size * 1.25)
+        self.pet_name = pet_name
         self.facing = "right"
         self.frame = 0
         self.run_start = 0.0
@@ -829,7 +831,7 @@ class DesktopPet(Drawn):
     def run(self, step):
         """Play the run animation; step > 0 = moving to the next page, < 0 = previous."""
         self.facing = "right" if step > 0 else "left"
-        count = len(assets.run_frames(self.facing))
+        count = len(assets.run_frames(self.facing, self.pet_name))
         if not count:
             return
         self.run_start = asyncio.get_event_loop().time()  # a new page change restarts the run
@@ -855,7 +857,7 @@ class DesktopPet(Drawn):
             self.redraw()
 
     def paint(self, p, w, h):
-        frames = assets.run_frames(self.facing)
+        frames = assets.run_frames(self.facing, self.pet_name)
         if not frames:
             return
         img = frames[self.frame % len(frames)]
@@ -968,7 +970,7 @@ class PetView(Drawn):
         name, img = assets.pet_image(self.pet_name, self.state, self.t.get("dark"))
         cat_x, cat_y = 4, 0
         cat_w, cat_h = box_w * 0.84, h
-        scale = 0.72 if self.pet_name == "賓士貓" and self.state in ("normal", "happy") else 1.0
+        scale = assets.pet_scale(self.pet_name, self.state)
         art_w, art_h = cat_w * scale, cat_h * scale
         art_x, art_y = cat_x + (cat_w - art_w) / 2, cat_y + (cat_h - art_h) / 2
         pet_x, pet_y, pet_w, pet_h = art_x, art_y, art_w, art_h
@@ -976,7 +978,7 @@ class PetView(Drawn):
             pet_x, pet_y, pet_w, pet_h = _fit_image_rect(
                 img.size, art_x, art_y, art_w, art_h
             )
-            if self.pet_name == "賓士貓" and self.state == "happy":
+            if self.state == "happy":  # line the pat picture up with the normal one
                 normal_name, normal_img = assets.pet_image(
                     self.pet_name, "normal", self.t.get("dark")
                 )

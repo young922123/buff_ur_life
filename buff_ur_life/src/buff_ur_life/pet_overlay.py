@@ -5,38 +5,26 @@ window owned by the main window. Everything in it that has the theme's backgroun
 is see-through (TransparencyKey), so only the cat and its shadow show, standing on the
 nav bar's top edge — no extra row, so it never pushes the schedule out of view. It
 follows the main window when it moves or resizes, hides when it is minimized, never
-takes focus. Between pages it plays the hop animation (resources/pets/hop/: sit -> run ->
-sit; mirrored when going to the previous page) and rests sitting.
+takes focus. Between pages it plays the hop animation (the pet's hop/ folder: sit -> run
+-> sit; mirrored when going to the previous page) and rests sitting.
 
 It isn't shown on the home page (the big cat is there). Leaving the home page, the big
-cat rolls down into the corner: the roll animation (resources/pets/roll/) plays while the
+cat rolls down into the corner: the roll animation (the pet's roll/ folder) plays while the
 window travels from the big cat to the bottom-left; going back home it plays in reverse
-into the big cat. Both come from tools/extract_transform_frames.py.
+into the big cat. Both come from tools/extract_transform_frames.py; each pet (cat, dog)
+has its own, see assets.PETS. The animations follow the pet chosen in the settings.
 """
 
 import asyncio
 import ctypes
-import json
 import math
 
 from . import assets
 from .widgets import DesktopPet
 
-TRANSFORM_PET = "賓士貓"  # the transform art is this cat; other pets just appear / hide
-
 
 def supported(app):
     return app.main_window._impl.__class__.__module__.startswith("toga_winforms")
-
-
-ROLL = "pets/roll"
-
-
-def _transform_info():
-    try:
-        return json.loads(assets.path(f"{ROLL}/frames.json").read_text(encoding="utf8"))
-    except (OSError, ValueError):
-        return None
 
 
 def _bitmap(path):
@@ -54,6 +42,17 @@ def _mirrored(bitmap):
     copy = bitmap.Clone()
     copy.RotateFlip(RotateFlipType.RotateNoneFlipX)
     return copy
+
+
+def load_pet_frames(pet_name, load, mirror):
+    """The hop frames {"left": [...], "right": [...]}, roll frames (likewise; the roll art
+    faces right, the mirrored copy rolls home from a pet sitting facing left) and the roll's
+    frames.json of a pet, each picture loaded with `load(path)` / mirrored with `mirror`."""
+    hop = {facing: [load(p) for p in assets.move_frame_paths(facing, pet_name)]
+           for facing in ("left", "right")}
+    info, paths = assets.roll_info(pet_name)
+    right = [load(p) for p in paths]
+    return hop, {"right": right, "left": [mirror(b) for b in right]}, info
 
 
 def _flip_box(box, facing):
@@ -76,13 +75,9 @@ class PetOverlay:
         self.window = app.main_window._impl
         self.anchor = None
         self.facing, self.frame, self.run_start, self.task = "right", 0, 0.0, None
-        self.frames = {facing: [_bitmap(p) for p in assets.move_frame_paths(facing)]
-                       for facing in ("left", "right")}
-        self.info = _transform_info()
-        right = [_bitmap(assets.path(f"{ROLL}/{i}.png"))
-                 for i in range(len(self.info["frames"]))] if self.info else []
-        # the roll art faces right; a mirrored copy rolls home from a cat sitting facing left
-        self.roll = {"right": right, "left": [_mirrored(b) for b in right]}
+        self.loaded = {}  # pet name -> (hop frames, roll frames, roll info)
+        self.pet_name = None
+        self.set_pet(app.store.settings["pet"])
         self.roll_facing = "right"
         self.transform_index = None  # frame shown while transforming, else None
         self.transform_task = None
@@ -117,6 +112,19 @@ class PetOverlay:
 
     # ---------------------------------------------------------------- setup
 
+    def set_pet(self, pet_name):
+        """Use this pet's animations (the one chosen in the settings)."""
+        pet_name = assets.pet_key(pet_name)
+        if pet_name == self.pet_name:
+            return
+        if pet_name not in self.loaded:
+            self.loaded[pet_name] = load_pet_frames(pet_name, _bitmap, _mirrored)
+        self.pet_name = pet_name
+        self.frames, self.roll, self.info = self.loaded[pet_name]
+        self.frame = 0
+        if hasattr(self, "form"):  # (not yet when called from __init__)
+            self.form.Invalidate()
+
     def set_theme(self, t):
         from System.Drawing import ColorTranslator
 
@@ -129,6 +137,7 @@ class PetOverlay:
     def attach(self, anchor_canvas, pet_view):
         """Stand on top of `anchor_canvas` (the nav bar); `pet_view` is the home cat."""
         self.pet_view = pet_view
+        self.set_pet(pet_view.pet_name)
         native = anchor_canvas._impl.native
         if self.anchor is not native:
             if self.anchor is not None:
@@ -148,9 +157,13 @@ class PetOverlay:
         self.form.Owner = main  # stays above the app, minimizes with it, closes with it
         user32 = ctypes.windll.user32
         GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW = -20, 0x08000000, 0x80
+        # click-through: a click on the pet goes to the page underneath (it used to
+        # swallow clicks on whatever it was standing over, e.g. the pet picker)
+        WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x80000, 0x20
         style = user32.GetWindowLongW(self._hwnd(), GWL_EXSTYLE)
         user32.SetWindowLongW(self._hwnd(), GWL_EXSTYLE,
-                              style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+                              style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                              | WS_EX_LAYERED | WS_EX_TRANSPARENT)
         self._follow()
         self.form.Show()
         main.Activate()
@@ -179,7 +192,8 @@ class PetOverlay:
 
     def can_transform(self):
         return (self.roll["right"] and self.pet_view is not None
-                and self.pet_view.pet_name == TRANSFORM_PET and self.pet_view.pet_visible)
+                and assets.pet_key(self.pet_view.pet_name) == self.pet_name
+                and self.pet_view.pet_visible)
 
     def page_changed(self, old_home, new_home, step, shift_px=0):
         """Called by the app on every page change (before its slide starts).

@@ -28,6 +28,26 @@ def test_legacy_achi_setting_uses_tuxedo_pet(tmp_path):
     assert store.settings["pet"] == "賓士貓"
 
 
+def test_removed_pet_setting_falls_back_to_default(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"settings": {"pet": "灰白貓"}}), encoding="utf-8")
+
+    assert Store(path).settings["pet"] == assets.DEFAULT_PET
+
+
+def test_settings_offer_cat_and_dog_with_their_own_animations():
+    assert assets.available_pets() == ["賓士貓", "邊境牧羊犬"]
+    assert assets.species("邊境牧羊犬") == "dog"
+    for pet_name in assets.available_pets():
+        info, roll = assets.roll_info(pet_name)
+        assert roll and all(p.exists() for p in roll)
+        assert {"frames", "rest", "home"} <= set(info)
+        for facing in ("left", "right"):
+            assert assets.move_frame_paths(facing, pet_name)
+    dog_hop = assets.move_frame_paths("right", "邊境牧羊犬")
+    assert all("pets/dog/hop" in p.as_posix() for p in dog_hop)
+
+
 def test_task_card_check_hit_area_does_not_open_editor():
     task = Task("整理書桌")
     checked, opened = [], []

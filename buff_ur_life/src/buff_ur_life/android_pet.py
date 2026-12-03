@@ -5,10 +5,11 @@ a pair of native ImageViews added on top of Toga's layout (they don't take touch
 everything underneath still works). Same behaviour as pet_overlay.PetOverlay:
 
 * not shown on the home page (the big cat is there);
-* leaving home, the big cat rolls down into the bottom-left corner (pets/roll/), going
+* leaving home, the big cat rolls down into the bottom-left corner (the pet's roll/), going
   home it rolls back into the big cat (mirrored if the corner cat faces left; the last
   frames unmirrored so it lands like the home picture);
-* between other pages it hops (pets/hop/), mirrored when going to the previous page.
+* between other pages it hops (the pet's hop/), mirrored when going to the previous page;
+* the animations are the chosen pet's (cat or dog, see assets.PETS).
 
 Positions are native px relative to the activity content; Toga's logical px are converted
 with the widgets' scale_in. Moving and scaling a view (setX / setScaleX) needs no layout
@@ -19,7 +20,7 @@ import asyncio
 import math
 
 from . import assets
-from .pet_overlay import ROLL, TRANSFORM_PET, _flip_box, _transform_info
+from .pet_overlay import _flip_box, load_pet_frames
 from .widgets import DesktopPet
 
 
@@ -57,15 +58,25 @@ class AndroidPetOverlay:
         self.transform_task, self.transforming = None, False
         self.shown = False
         self.views = None  # (root, shadow, cat, roll) once start() has run
-        self.frames = {f: [_load(p) for p in assets.move_frame_paths(f)]
-                       for f in ("left", "right")}
-        self.info = _transform_info()
-        right = [_load(assets.path(f"{ROLL}/{i}.png"))
-                 for i in range(len(self.info["frames"]))] if self.info else []
-        self.roll = {"right": right, "left": [_mirrored(b) for b in right]}
+        self.loaded = {}  # pet name -> (hop frames, roll frames, roll info)
+        self.pet_name = None
+        self.set_pet(app.store.settings["pet"])
         self._layout_listener = None
 
     # ---------------------------------------------------------------- setup
+
+    def set_pet(self, pet_name):
+        """Use this pet's animations (the one chosen in the settings)."""
+        pet_name = assets.pet_key(pet_name)
+        if pet_name == self.pet_name:
+            return
+        if pet_name not in self.loaded:
+            self.loaded[pet_name] = load_pet_frames(pet_name, _load, _mirrored)
+        self.pet_name = pet_name
+        self.frames, self.roll, self.info = self.loaded[pet_name]
+        self.frame = 0
+        if not self.transforming:
+            self._place_rest()
 
     def _scale(self, value):
         return self.anchor._impl.scale_in(value) if self.anchor is not None else value
@@ -86,6 +97,7 @@ class AndroidPetOverlay:
 
     def attach(self, anchor_canvas, pet_view):
         self.anchor, self.pet_view = anchor_canvas, pet_view
+        self.set_pet(pet_view.pet_name)
         self._watch_layout()
         self._place_rest()
 
@@ -224,7 +236,8 @@ class AndroidPetOverlay:
 
     def can_transform(self):
         return (self.roll["right"] and self.views is not None and self.pet_view is not None
-                and self.pet_view.pet_name == TRANSFORM_PET and self.pet_view.pet_visible)
+                and assets.pet_key(self.pet_view.pet_name) == self.pet_name
+                and self.pet_view.pet_visible)
 
     def page_changed(self, old_home, new_home, step, shift_px=0):
         self.stop_transform()

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from .models import Task
-from .assets import DEFAULT_PET
+from .assets import DEFAULT_PET, pet_key
 from .theme import DEFAULT_THEME
 
 DEFAULT_SETTINGS = {
@@ -44,8 +44,8 @@ class Store:
             return
         self.tasks = [Task.from_dict(t) for t in data.get("tasks", [])]
         settings = data.get("settings", {})
-        if settings.get("pet") == "阿奇":
-            settings["pet"] = DEFAULT_PET
+        if "pet" in settings:  # "阿奇" or a pet that was removed -> the default one
+            settings["pet"] = pet_key(settings["pet"])
         self.settings.update(settings)
         self.affection = data.get("affection", 0)
         self.moods = data.get("moods", {})

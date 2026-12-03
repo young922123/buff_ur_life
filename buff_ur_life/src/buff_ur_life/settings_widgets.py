@@ -263,6 +263,47 @@ class CirclePicker(Drawn):
                 return
 
 
+class PetPicker(CirclePicker):
+    """The 我的毛孩 choice: one big round picture per pet, side by side and centred, with
+    its name underneath. Tapping anywhere in a pet's column picks it."""
+
+    R, CELL_H, LABEL_H = 58, 150, 26
+
+    def __init__(self, t, items, selected, on_select, draw_item):
+        Drawn.__init__(self, t, height=self.CELL_H + self.LABEL_H)
+        self.items, self.selected = list(items), selected
+        self.on_select, self.draw_item = on_select, draw_item
+        self.spots = []  # (x0, x1, item): each pet's tappable column
+
+    def paint(self, p, w, h):
+        bg, text = row_colors(self.t)
+        p.rect(1, 1, w - 2, h - 2, bg, 40)
+        n = max(len(self.items), 1)
+        cell_w = min((w - 24) / n, 3.2 * self.R)
+        x0 = (w - cell_w * n) / 2
+        r = min(self.R, cell_w * 0.4)
+        cy = 12 + self.CELL_H / 2
+        self.spots = []
+        for i, item in enumerate(self.items):
+            cx = x0 + cell_w * (i + 0.5)
+            self.draw_item(p, cx, cy, r, item)
+            selected = item == self.selected
+            if selected:
+                p.arc(cx, cy, r + 5, 0, 2 * math.pi, ON_GREEN, 4.5)
+            p.text(assets.PETS.get(item, {}).get("label", item), cx, cy + r + 24,
+                   text, font(13, selected), center=True)
+            self.spots.append((x0 + cell_w * i, x0 + cell_w * (i + 1), item))
+
+    def press(self, x, y):
+        for left, right, item in self.spots:
+            if left <= x < right:
+                if item != self.selected:
+                    self.selected = item
+                    self.redraw()
+                    self.on_select(item)
+                return
+
+
 class AvatarView(Drawn):
     """The big round picture at the top with a pencil badge (tap to choose a picture)."""
 

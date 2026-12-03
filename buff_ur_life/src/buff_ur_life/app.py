@@ -27,7 +27,7 @@ from .calendar_view import DayBlock, MonthView
 from .models import PRIORITY_LABEL, Task
 from .scheduler import WEEKDAY_CN, fmt_day, fmt_header, items_on, subtitle
 from .settings_widgets import (
-    AvatarView, ChoiceRow, CirclePicker, ToggleRow, ValueRow, draw_pet, draw_theme,
+    AvatarView, ChoiceRow, CirclePicker, PetPicker, ToggleRow, ValueRow, draw_pet, draw_theme,
 )
 from .storage import Store
 from .widgets import (
@@ -339,7 +339,7 @@ class BuffUrLife(toga.App):
         ]
         # 每一頁有自己的直向捲動區，五頁並排放在一條「軌道」上，只建立、排版一次。
         # 換頁就是把軌道左右推過去（滑動動畫），不用把頁面拆下來重裝。
-        width = getattr(self, "page_width", 0) or self.main_window.size[0] - 16  # first guess
+        width = getattr(self, "page_width", 0) or self.column_width()  # first guess
         self.scrolls = [
             toga.ScrollContainer(content=self.with_cat_room(page, i), horizontal=False,
                                  style=Pack(width=width, background_color=self.t["bg"]))
@@ -377,15 +377,21 @@ class BuffUrLife(toga.App):
         elif android_pet.supported(self) and self.make_android_pet():
             pass  # Android: native views on top of the layout
         else:
-            self.desk_pet = DesktopPet(self.t)
+            self.desk_pet = DesktopPet(self.t, pet_name=self.store.settings["pet"])
             rows.insert(1, toga.Box(children=[self.desk_pet.canvas],
                                     style=Pack(direction=ROW, margin=(0, 24, 0, 24),
                                                background_color=self.t["bg"])))
         self.desk_pet.RUN_TIME = self.RUN_TIME
         Drawn.on_swipe = self.swipe_page
-        self.root_box = toga.Box(
-            children=rows, style=Pack(direction=COLUMN, background_color=self.t["bg"]),
+        # The app is a phone-sized column (the design): in a wide window it stays at most
+        # MAX_WIDTH wide, centred, with the background colour on both sides.
+        self.app_column = toga.Box(
+            children=rows, style=Pack(direction=COLUMN, width=self.column_width(),
+                                      background_color=self.t["bg"]),
         )
+        self.root_box = self.centered(self.app_column)
+        self.root_box.style.flex = 1
+        self.let_window_shrink()
         self.main_window.content = self.root_box
         if self.floating_pet():
             self.desk_pet.attach(self.nav.canvas, self.pet_view)
@@ -405,8 +411,52 @@ class BuffUrLife(toga.App):
 
     RESIZE_SETTLE = 0.12  # s without window-size changes before the pages are re-fitted
 
+    MAX_WIDTH = 480  # px: the app never gets wider than a (big) phone screen
+
+    def column_width(self):
+        """How wide the app's column is: the window's width, but at most MAX_WIDTH."""
+        # (the window's own content area: the root box would report the column's width
+        # when the window has just got narrower than it)
+        width = getattr(getattr(self.main_window._impl, "container", None), "width", 0)
+        if width <= 0:  # not laid out yet (before the window is shown)
+            width = self.main_window.size[0] - 16
+        return min(width, self.MAX_WIDTH)
+
+    MIN_WIDTH = 320  # px: the narrowest the window can be made (Windows)
+
+    def let_window_shrink(self):
+        """Windows: Toga makes the content's width the window's minimum width, so the
+        column (fixed at its width) would stop the window from getting narrower again,
+        e.g. back from maximized. Keep the minimum at MIN_WIDTH instead; the column
+        follows the window in fit_pages."""
+        impl = self.main_window._impl
+        container = getattr(impl, "container", None)
+        native = getattr(impl, "native", None)
+        if (container is None or not hasattr(native, "MinimumSize")
+                or getattr(container, "_lets_shrink", False)):
+            return
+        def on_refresh(c):
+            # (as Toga's own window.on_refresh, but with our width: setting Toga's wider
+            # minimum even for a moment makes Windows widen the window for good)
+            from System.Drawing import Size
+
+            layout = impl.interface.content.layout
+            size = Size(
+                impl.scale_in(min(layout.min_width, self.MIN_WIDTH)) + impl._decor_width(),
+                impl.scale_in(layout.min_height) + impl._top_bars_height()
+                + impl._decor_height(),
+            )
+            if native.MinimumSize != size:
+                native.MinimumSize = size
+
+        container.on_refresh = on_refresh
+        container._lets_shrink = True
+
     def fit_pages(self, force=False):
-        """Make every page exactly as wide as the window (after a resize, too)."""
+        """Make every page exactly as wide as the app's column (after a resize, too)."""
+        column = self.column_width()
+        if self.app_column.style.width != column:
+            self.app_column.style.width = column  # (lays the window out again)
         width = self.pager.layout.content_width
         if width <= 0:  # not laid out yet (before the window is shown)
             width = self.main_window.size[0] - 16
@@ -1646,8 +1696,8 @@ class BuffUrLife(toga.App):
         self.avatar_view = AvatarView(t, self.avatar_image(),
                                       lambda: asyncio.ensure_future(self.on_pick_avatar()))
         pets = assets.available_pets(t.get("dark"))
-        pet_picker = CirclePicker(t, pets, s["pet"] if s["pet"] in pets else pets[0],
-                                  lambda v: self.set_setting("pet", v), draw_pet(t, s["pet"]))
+        pet_picker = PetPicker(t, pets, s["pet"] if s["pet"] in pets else pets[0],
+                               lambda v: self.set_setting("pet", v), draw_pet(t, s["pet"]))
         theme_picker = CirclePicker(t, list(themes.THEMES), s["theme"],
                                     lambda v: self.set_setting("theme", v), draw_theme(themes))
 
