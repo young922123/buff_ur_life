@@ -61,9 +61,9 @@ class TutorialCard(Drawn):
             draw_fitted(p, img, w / 2 - 70, 26, 140, 140)
         p.text(p.fit(title, w - 32, font(19, True)), w / 2, 196, t["title"], font(19, True),
                center=True)
-        y = 236
-        for line in p.wrap(body, w - 56, font(13), 10):
-            p.text(line, w / 2, y, t["title"] if line else t["sub"], font(13), center=True)
+        y, left = 236, 28  # the explanation reads left-aligned, inside the card's margin
+        for line in p.wrap(body, w - 2 * left, font(13), 10):
+            p.text(line, left, y, t["title"], font(13))
             y += 22
         n, gap = len(STEPS), 16
         x0 = w / 2 - (n - 1) * gap / 2

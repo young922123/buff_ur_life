@@ -18,7 +18,7 @@ import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
 from . import android_pet, assets, notify, pet, pet_overlay
-from .batching import batch_layout, batched, set_widths_with_one_layout
+from .batching import batch_layout, batched, frozen_window, set_widths_with_one_layout
 from .mood_scene import MoodScene
 from .tutorial import Tutorial
 from . import theme as themes
@@ -32,7 +32,7 @@ from .settings_widgets import (
 from .storage import Store
 from .widgets import (
     AIProgress, ArrowHeader, Drawn, Heading, NavBar, PetView, Pill, RoundButton, DesktopPet, Segmented,
-    Painter, TaskCard, font, pause_warming, warm_up,
+    Painter, SplashScreen, TaskCard, font, pause_warming, reserve_scrollbar, warm_up,
 )
 
 HOME, SCHEDULE, ADD, MOOD, SETTINGS = range(5)
@@ -151,8 +151,28 @@ class BuffUrLife(toga.App):
         self.reminded = None
 
         self.main_window = toga.MainWindow(title="輕日常", size=(430, 820))
-        self.build_ui()
+        if self.SPLASH_TIME <= 0:  # (tests) no loading screen: build right away
+            self.build_ui()
+            self.main_window.show()
+            self.finish_startup()
+            return
+        # The loading screen first, so the window opens at once; the pages are built a
+        # moment later, behind it.
+        self.main_window.content = SplashScreen().canvas
         self.main_window.show()
+        self.loop.create_task(self.build_behind_splash())
+
+    SPLASH_TIME = 1.2  # s, roughly, the loading screen stays up at least
+    BUILD_GUESS = 0.4  # s building the pages usually takes (it happens behind the screen)
+
+    async def build_behind_splash(self):
+        # a short pause so the loading screen paints (and doesn't just flash), then build:
+        # the screen stays up while the pages are built and is replaced when they're ready
+        await asyncio.sleep(max(0.05, self.SPLASH_TIME - self.BUILD_GUESS))
+        self.build_ui()  # ends by putting the app in the window, in place of the screen
+        self.finish_startup()
+
+    def finish_startup(self):
         if self.floating_pet():
             self.desk_pet.start(shown=self.page != HOME)
         self.loop.create_task(self.reminder_loop())
@@ -335,6 +355,8 @@ class BuffUrLife(toga.App):
         self.place_track = self.track_mover()
         for scroll in [*self.scrolls, self.pager]:
             self.hide_scroll_bars(scroll)
+        for scroll in self.scrolls:
+            reserve_scrollbar(scroll)  # Windows: one layout per change, scroll stays put
         self.nav = NavBar(self.t, self.page, self.show_page)
         nav_box = toga.Box(children=[self.nav.canvas],
                            style=Pack(direction=COLUMN, margin=(4, 24, 14, 24),
@@ -1736,6 +1758,7 @@ class BuffUrLife(toga.App):
         box.add(shown.canvas)
         return box
 
+    @batched  # the status line, linked rows etc. change in one layout pass
     def set_setting(self, key, value):
         """Save one setting as soon as it changes (everything except the API key)."""
         self._set_setting(key, value)
@@ -1789,10 +1812,18 @@ class BuffUrLife(toga.App):
         self.set_status.style.color = "#C0392B" if error else self.t["sub"]
 
     def rebuild_keep_scroll(self):
-        """Re-theme everything but stay where you were on the settings page."""
+        """Re-theme everything but stay where you were on the settings page.
+
+        The window doesn't paint while the new UI is built and swapped in and the
+        settings page is scrolled back; then it paints once. Before, you saw the old
+        content disappear, the new one appear at the top, then jump down (flashing).
+        """
         position = self.scroll.vertical_position
-        self.build_ui()
-        self.show_setting_status("已儲存 ✓")
+        with frozen_window(self.main_window):
+            self.build_ui()
+            self.show_setting_status("已儲存 ✓")
+            self.scroll.vertical_position = min(position, self.scroll.max_vertical_position)
+        # (once more after the layout has fully settled, in case it wasn't final yet)
         self.loop.call_soon(lambda: setattr(self.scroll, "vertical_position",
                                             min(position, self.scroll.max_vertical_position)))
 

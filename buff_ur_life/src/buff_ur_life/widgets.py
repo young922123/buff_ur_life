@@ -13,6 +13,7 @@ from . import assets
 from . import theme as themes
 
 OUTLINE = "#1A1A1A"
+NO_LINE_START = set("。，、；：！？」』）】》〉…,.;:!?)]")  # punctuation that ends a line, never starts one
 
 
 _pending = {}  # toga.Canvas -> its WinForms impl, for canvases whose bitmap is out of date
@@ -128,6 +129,51 @@ def _skip_unchanged_bounds():
 
 
 _skip_unchanged_bounds()
+
+
+def reserve_scrollbar(scroll):
+    """Windows: lay a vertical page ScrollContainer's content out once, at its final width.
+
+    Toga lays the content out at the full width, notices it is taller than the view (so
+    a scroll bar appears), lays it out again 17 px narrower -- and then switches
+    AutoScroll off and on, which also throws the scroll position back to the top. On a
+    page, every change (a settings row opening, a status line) therefore resized and
+    repainted every row twice at two widths (flashing) and could jump the page. Here the
+    scroll bar's width is always kept free, so there's one layout at the final width
+    and the scroll position stays put. (A short page just keeps a 17 px empty margin.)
+    """
+    impl = scroll._impl
+    try:
+        from System.Windows.Forms import SystemInformation
+        from toga_winforms.container import Container
+    except ImportError:  # not Windows
+        return
+
+    def bar_width():
+        """The vertical scroll bar's real width at this window's DPI (SystemInformation
+        gives the 100 % value: 17 px, where 150 % needs 25 -- the content was then too
+        wide and a horizontal scroll bar appeared)."""
+        try:
+            import ctypes
+
+            dpi = round(96 * impl.dpi_scale)
+            SM_CXVSCROLL = 2
+            width = ctypes.windll.user32.GetSystemMetricsForDpi(SM_CXVSCROLL, dpi)
+            if width > 0:
+                return width + 1  # a pixel of slack for rounding
+        except Exception:
+            pass
+        return round(SystemInformation.VerticalScrollBarWidth * getattr(impl, "dpi_scale", 1)) + 1
+
+    def resize_content(width, height, *, force_refresh=False):
+        bar = bar_width()
+        Container.resize_content(impl, max(0, width - bar), height, force_refresh=force_refresh)
+
+    def refreshed():
+        impl.apply_layout(0, impl.interface.content.layout.height)  # width = the view
+
+    impl.resize_content = resize_content
+    impl.refreshed = refreshed
 
 
 def _schedule_warm():
@@ -293,7 +339,9 @@ class Painter:
         for para in s.split("\n"):
             current = ""
             for token in re.findall(r"[A-Za-z0-9_'’.:/\-]+|.", para):
-                if not current or self.width(current + token, fnt) <= width:
+                # closing punctuation never starts a line (it may poke out a little instead)
+                if (not current or token in NO_LINE_START
+                        or self.width(current + token, fnt) <= width):
                     current += token
                     continue
                 lines.append(current.rstrip())
@@ -354,22 +402,29 @@ class Drawn:
 
         One window resize makes Toga lay everything out several times, firing this many
         times per canvas, mostly with the size it already has. Repainting each time
-        made resizing take seconds per step; now same-size calls are ignored and a burst
-        of real changes is drawn once, on the next loop tick.
+        made resizing take seconds per step. Now same-size calls are ignored; the first
+        real change is drawn at once (so the canvas never shows its old drawing at the new
+        size -- that flashed when a settings row opened), and any further changes in the
+        same burst are drawn once more at the end of it.
         """
         if (width, height) == self.size:
             return
         self.size = (width, height)
-        if not getattr(self, "_redraw_soon", False):
-            self._redraw_soon = True
-            try:
-                asyncio.get_event_loop().call_soon(self._resized)
-            except RuntimeError:  # no event loop (e.g. tests): draw right away
-                self._resized()
-
-    def _resized(self):
-        self._redraw_soon = False
+        if getattr(self, "_in_burst", False):
+            self._redraw_after_burst = True  # drawn once when this burst is over
+            return
         self.redraw()
+        self._in_burst, self._redraw_after_burst = True, False
+        try:
+            asyncio.get_event_loop().call_soon(self._end_burst)
+        except RuntimeError:  # no event loop (e.g. tests)
+            self._in_burst = False
+
+    def _end_burst(self):
+        self._in_burst = False
+        if self._redraw_after_burst:
+            self._redraw_after_burst = False
+            self.redraw()
 
     def _press(self, widget, x, y, **kwargs):
         self._down = (x, y)
@@ -416,6 +471,22 @@ class Drawn:
 
     def paint(self, p, w, h):
         raise NotImplementedError
+
+
+class SplashScreen(Drawn):
+    """The loading screen shown while the app starts: resources/splash.png (the
+    Loading畫面 artwork, half size) on white, scaled to fit any window."""
+
+    WHITE = "#FFFFFF"
+
+    def __init__(self):
+        super().__init__({"bg": self.WHITE}, flex=1, background_color=self.WHITE)
+
+    def paint(self, p, w, h):
+        p.rect(0, 0, w, h, self.WHITE)
+        img = assets.image("splash.png")
+        if img is not None:
+            draw_fitted(p, img, 0, 0, w, h)
 
 
 class AIProgress(Drawn):

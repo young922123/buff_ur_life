@@ -86,3 +86,33 @@ def batched(method):
         with batch_layout():
             return method(*args, **kwargs)
     return wrapper
+
+
+@contextlib.contextmanager
+def frozen_window(window):
+    """Windows: the window (and everything in it) doesn't paint inside this block, then
+    repaints once — so a big change (rebuilding the UI for a new theme) shows up in one
+    step instead of flashing through its in-between states. No-op elsewhere."""
+    hwnd = None
+    try:
+        handle = getattr(window._impl.native, "Handle", None)  # WinForms only
+        if handle is not None and hasattr(handle, "ToInt64"):
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            hwnd = ctypes.c_void_p(handle.ToInt64())
+    except Exception:
+        hwnd = None
+    if hwnd is None:
+        yield
+        return
+    WM_SETREDRAW = 0x000B
+    user32.SendMessageW(hwnd, WM_SETREDRAW, 0, 0)
+    try:
+        yield
+    finally:
+        user32.SendMessageW(hwnd, WM_SETREDRAW, 1, 0)
+        RDW_INVALIDATE, RDW_ERASE, RDW_ALLCHILDREN, RDW_UPDATENOW, RDW_FRAME = (
+            0x1, 0x4, 0x80, 0x100, 0x400)
+        user32.RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN
+                            | RDW_UPDATENOW | RDW_FRAME)
