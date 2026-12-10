@@ -53,7 +53,7 @@ PET_VISIBLE_BOUNDS = {
 }
 
 NAV_ICONS = ["icons/home.png", "icons/schedule.png", None, "icons/mood.png",
-             "icons/settings.png"]  # None = 中間的「＋」圓鈕
+             "icons/friends.png"]  # None = 中間的「＋」圓鈕
 
 _cache = {}
 

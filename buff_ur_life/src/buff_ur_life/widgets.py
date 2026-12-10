@@ -338,7 +338,7 @@ class Painter:
         lines = []
         for para in s.split("\n"):
             current = ""
-            for token in re.findall(r"[A-Za-z0-9_'’.:/\-]+|.", para):
+            for token in re.findall(r"[A-Za-z0-9_'’.:/\-–]+|.", para):  # (– keeps 16:00–22:00 whole)
                 # closing punctuation never starts a line (it may poke out a little instead)
                 if (not current or token in NO_LINE_START
                         or self.width(current + token, fnt) <= width):
@@ -742,6 +742,21 @@ class RoundButton(Drawn):
             p.line(cx - 13 * s, cy + 24 * s, cx + 13 * s, cy + 24 * s, ink, 1.6)
 
 
+class IconCircle(Drawn):
+    """A light grey circle with an icon picture in it (the ⚙ next to 主頁's date)."""
+
+    def __init__(self, t, icon, diameter, on_press):
+        super().__init__(t, height=diameter, width=diameter, on_press=on_press)
+        self.icon = icon
+
+    def paint(self, p, w, h):
+        r = min(w, h) / 2 - 1
+        p.circle(w / 2, h / 2, r, "#EAEAEA" if not self.t.get("dark") else self.t["card"])
+        img = assets.image(self.icon)
+        if img is not None:
+            draw_fitted(p, img, w / 2 - r * 0.7, h / 2 - r * 0.7, r * 1.4, r * 1.4)
+
+
 def draw_fitted(p, img, x, y, w, h):
     """Draw `img` inside the box (x, y, w, h), keeping its aspect ratio, centered."""
     iw, ih = img.size
@@ -762,9 +777,9 @@ def draw_missing(p, x, y, w, h, name, color):
 # ---------------------------------------------------------------- 底部導覽列
 
 class NavBar(Drawn):
-    """底部的 主頁 / 行程 / 新增 / 情緒 / 設定（圖示用設計稿的原圖）。"""
+    """底部的 主頁 / 行程 / 新增 / 情緒 / 好友（圖示用設計稿的原圖）。"""
 
-    LABELS = ["主頁", "行程", "新增", "情緒", "設定"]
+    LABELS = ["主頁", "行程", "新增", "情緒", "好友"]  # (設定: the ⚙ on 主頁)
 
     def __init__(self, t, current, on_select):
         super().__init__(t, height=86)

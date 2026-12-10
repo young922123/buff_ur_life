@@ -29,9 +29,10 @@ class MonthView(Drawn):
     HEAD = 46
     CHIP = 24
 
-    def __init__(self, t, get_tasks, on_select, on_task_select=None):
+    def __init__(self, t, get_tasks, on_select, on_task_select=None, color_of=None):
         super().__init__(t, height=560)
         self.get_tasks, self.on_select = get_tasks, on_select
+        self.color_of = color_of  # task -> chip colour (the shared calendar: one per person)
         self.on_task_select = on_task_select
         self.selected = date.today()
         self.month = self.selected.replace(day=1)
@@ -106,8 +107,11 @@ class MonthView(Drawn):
 
                 chips = [(holiday, "#F3C6C4", None)] if holiday else []
                 for task in items_on(tasks, d):
-                    chips.append((("✓" if task.done else "") + task.title,
-                                  t["check"] if task.done else chip_color(t, task), task))
+                    if self.color_of is not None:
+                        color = self.color_of(task)
+                    else:
+                        color = t["check"] if task.done else chip_color(t, task)
+                    chips.append((("✓" if task.done else "") + task.title, color, task))
                 room = int((rh - 36) // (self.CHIP + 3))
                 if len(chips) > room > 0:
                     chips = chips[:room - 1] + [

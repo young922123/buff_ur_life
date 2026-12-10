@@ -19,6 +19,7 @@ from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
 from . import android_pet, assets, notify, pet, pet_overlay
 from .batching import batch_layout, batched, frozen_window, set_widths_with_one_layout
+from .friends import FriendsPage
 from .mood_scene import MoodScene
 from .tutorial import Tutorial
 from . import theme as themes
@@ -32,10 +33,10 @@ from .settings_widgets import (
 from .storage import Store
 from .widgets import (
     AIProgress, ArrowHeader, Drawn, Heading, NavBar, PetView, Pill, RoundButton, DesktopPet, Segmented,
-    Painter, SplashScreen, TaskCard, font, pause_warming, reserve_scrollbar, warm_up,
+    IconCircle, Painter, SplashScreen, TaskCard, font, pause_warming, reserve_scrollbar, warm_up,
 )
 
-HOME, SCHEDULE, ADD, MOOD, SETTINGS = range(5)
+HOME, SCHEDULE, ADD, MOOD, FRIENDS = range(5)  # the pages; 設定 is its own screen (⚙ on 主頁)
 KINDS = {"彈性任務（讓 AI 排時間）": "flex", "固定行程（上課、考試…）": "fixed"}
 PRIORITY_CHOICES = {v: k for k, v in PRIORITY_LABEL.items()}
 DUMP_PLACEHOLDER = (
@@ -333,10 +334,14 @@ class BuffUrLife(toga.App):
         self.status_labels = []
         self.ai_progress_views = []  # the AI progress cards (新增 page, 週計劃)
         self._wrapped = {}  # labels to re-wrap when the page width changes
+        if getattr(self, "friends_page", None) is None:
+            self.friends_page = FriendsPage(self)  # keeps its data across theme rebuilds
+        self.friends_page.t = self.t
         self.pages = [
             self.build_home(), self.build_schedule(), self.build_add(),
-            self.build_mood(), self.build_settings(),
+            self.build_mood(), self.friends_page.build(),
         ]
+        self.settings_screen = self.build_settings_screen()
         # 每一頁有自己的直向捲動區，五頁並排放在一條「軌道」上，只建立、排版一次。
         # 換頁就是把軌道左右推過去（滑動動畫），不用把頁面拆下來重裝。
         width = getattr(self, "page_width", 0) or self.column_width()  # first guess
@@ -403,11 +408,76 @@ class BuffUrLife(toga.App):
         self.refresh()
         self.fit_pages(force=True)  # put the new track on the current page
         self.show_page(self.page, animate=False)
+        if getattr(self, "settings_open", False):  # rebuilt from the settings (new theme)
+            self.settings_open = False
+            self.open_settings(scroll_top=False)
 
     @property
     def scroll(self):
-        """The current page's scroll container."""
+        """The current page's scroll container (the settings' while they're open)."""
+        if getattr(self, "settings_open", False):
+            return self.settings_scroll
         return self.scrolls[self.page]
+
+    FRIENDS = FRIENDS  # (for friends.py)
+
+    # ------------------------------------------------------------ 設定（⚙ 打開的畫面）
+
+    def build_settings_screen(self):
+        """The settings page in a screen of its own, with 「‹ 返回」 at the top."""
+        t = self.t
+        self.settings_scroll = toga.ScrollContainer(
+            content=self.build_settings(), horizontal=False,
+            style=Pack(flex=1, background_color=t["bg"]))
+        self.hide_scroll_bars(self.settings_scroll)
+        reserve_scrollbar(self.settings_scroll)
+        back = Pill(t, "‹ 返回", height=40, size=14, width=96, bold=False,
+                    on_press=lambda w: self.close_settings())
+        bar = toga.Box(children=[back.canvas],
+                       style=Pack(direction=ROW, margin=(14, 22, 0, 22), background_color=t["bg"]))
+        self.settings_column = toga.Box(
+            children=[bar, self.settings_scroll],
+            style=Pack(direction=COLUMN, width=self.column_width(), background_color=t["bg"]))
+        screen = self.centered(self.settings_column)
+        screen.style.flex = 1
+        return screen
+
+    def open_settings(self, scroll_top=True):
+        """⚙ on 主頁: show the settings in place of the pages."""
+        if getattr(self, "settings_open", False):
+            return
+        self.settings_open = True
+        self.stop_slide()
+        self._saved_dragger, Drawn.page_dragger = Drawn.page_dragger, None  # no page drags
+        if self.floating_pet():
+            self.desk_pet.set_shown(False)
+        width = self.column_width()
+        if self.settings_column.style.width != width:
+            self.settings_column.style.width = width
+        with frozen_window(self.main_window):
+            self.main_window.content = self.settings_screen
+            if scroll_top:
+                self.settings_scroll.vertical_position = 0
+
+    def close_settings(self):
+        if not getattr(self, "settings_open", False):
+            return
+        self.settings_open = False
+        Drawn.page_dragger = getattr(self, "_saved_dragger", None)
+        with frozen_window(self.main_window):
+            self.main_window.content = self.root_box
+            self.fit_pages(force=True)
+            self.show_page(self.page, animate=False)
+        if self.floating_pet():
+            self.desk_pet.set_shown(self.page != HOME)
+            self.loop.call_soon(self.reanchor_pet)
+
+    def reanchor_pet(self):
+        """Put the floating cat back on the nav bar after the window's content was swapped
+        (settings, tutorial): the nav bar got no "moved" event, so the cat kept a stale
+        position (it was off where the nav bar used to be)."""
+        if self.floating_pet():
+            self.desk_pet.attach(self.nav.canvas, self.pet_view)
 
     RESIZE_SETTLE = 0.12  # s without window-size changes before the pages are re-fitted
 
@@ -457,6 +527,9 @@ class BuffUrLife(toga.App):
         column = self.column_width()
         if self.app_column.style.width != column:
             self.app_column.style.width = column  # (lays the window out again)
+        settings_column = getattr(self, "settings_column", None)
+        if settings_column is not None and settings_column.style.width != column:
+            settings_column.style.width = column
         width = self.pager.layout.content_width
         if width <= 0:  # not laid out yet (before the window is shown)
             width = self.main_window.size[0] - 16
@@ -483,6 +556,8 @@ class BuffUrLife(toga.App):
         self.stop_slide(snap=False)
         old, self.page = self.page, index
         self.nav.select(index)
+        if index == FRIENDS and old != FRIENDS:
+            self.friends_page.on_show()
         if old == ADD and index != ADD:
             # finished work on 新增 isn't kept: reset it once the slide is over (not
             # during it, so the slide doesn't stutter)
@@ -776,7 +851,8 @@ class BuffUrLife(toga.App):
         if self.floating_pet():
             self.desk_pet.set_shown(self.page != HOME)
         self.loop.call_soon(lambda: (self.fit_pages(force=True),
-                                     self.show_page(self.page, animate=False)))
+                                     self.show_page(self.page, animate=False),
+                                     self.reanchor_pet()))
 
     # ------------------------------------------------------------ 換頁
 
@@ -784,6 +860,8 @@ class BuffUrLife(toga.App):
         """左滑 (step=+1) 到下一頁、右滑 (step=-1) 到上一頁；寵物跟著跑過去。"""
         if getattr(self, "tutorial", None) is not None:
             self.tutorial.go(step)  # swiping through the tutorial's cards
+            return
+        if getattr(self, "settings_open", False):
             return
         index = self.page + step
         if 0 <= index < len(self.pages):
@@ -803,6 +881,10 @@ class BuffUrLife(toga.App):
         page = self.page_box()
         page.style.gap = 10
         self.date_pill = Pill(self.t, fmt_header(self.today), height=58, size=20)
+        self.date_pill.canvas.style.flex = 1
+        gear = IconCircle(self.t, "icons/settings.png", 58, lambda w: self.open_settings())
+        header = toga.Box(children=[self.date_pill.canvas, gear.canvas],
+                          style=Pack(direction=ROW, gap=12, background_color=self.t["bg"]))
         self.pet_view = PetView(self.t, s["pet"], "")
         pat = Pill(self.t, "摸摸", height=38, size=13, bold=False, width=112,
                    bg=self.t["accent"], fg=self.t["accent_text"], on_press=lambda w: self.on_pat())
@@ -810,7 +892,7 @@ class BuffUrLife(toga.App):
         self.home_fixed_list = self.column(gap=8)
         self.home_list = self.column(gap=8)
         self.home_cards = []
-        page.add(self.date_pill.canvas, self.pet_view.canvas, self.centered(pat.canvas),
+        page.add(header, self.pet_view.canvas, self.centered(pat.canvas),
                  Heading(self.t, "今日行程").canvas, self.home_fixed_list,
                  Heading(self.t, "今日任務").canvas, self.home_list)
         return page
@@ -823,6 +905,8 @@ class BuffUrLife(toga.App):
         # tasks changed (or the day did): refresh the phone's reminder texts, a moment later
         if getattr(self, "loop", None) is not None and getattr(self, "_impl", None) is not None:
             self.debounce("notify", 1.0, self.update_notifications)
+            if getattr(self, "friends_page", None) is not None:
+                self.debounce("social", 3.0, self.friends_page.schedule_push)
         self._refresh_home(rebuild_cards)
 
     def _refresh_home(self, rebuild_cards=True):
@@ -1740,6 +1824,7 @@ class BuffUrLife(toga.App):
                 if notify.supported() else
                 [self.label("（App 開著時會跳出提醒）", 10, color=t["sub"], margin_left=14)]
             ),
+            heading("帳號"), *self.account_rows(),
             heading("隱私與資料"),
             self.editable_row("api_key", "Claude API key", password=True, live=False,
                               placeholder="sk-ant-…（空白 = 用 ANTHROPIC_API_KEY）"),
@@ -1756,6 +1841,21 @@ class BuffUrLife(toga.App):
             ValueRow(t, "使用教學", icon=None, center=True, on_press=self.show_tutorial).canvas,
         )
         return page
+
+    def account_rows(self):
+        """LOGIN: the 帳號 / 密碼 area, not working yet on purpose (login comes later).
+        Until then the 好友 page uses this device's own 好友 ID."""
+        t = self.t
+        account = toga.TextInput(placeholder="帳號（之後開放）", readonly=True,
+                                 style=self.input_style(margin=(0, 14)))
+        password = toga.PasswordInput(placeholder="密碼（之後開放）", readonly=True,
+                                      style=self.input_style(margin=(0, 14)))
+        login = toga.Button("登入", enabled=False, style=Pack(margin=(0, 14)))
+        code = self.store.settings.get("social_code")
+        note = ("登入功能之後開放。" + (f"現在用這台裝置的好友 ID：{code}" if code
+                                     else "現在用這台裝置當作帳號，打開「好友」頁就會拿到好友 ID。"))
+        return [account, password, login,
+                self.label(note, 10, color=t["sub"], margin=(0, 14))]
 
     def setting_text(self, key):
         """What a pencil row shows for a setting."""
@@ -1812,6 +1912,8 @@ class BuffUrLife(toga.App):
     def set_setting(self, key, value):
         """Save one setting as soon as it changes (everything except the API key)."""
         self._set_setting(key, value)
+        if key == "user_name" and getattr(self, "friends_page", None) is not None:
+            self.debounce("social", 3.0, self.friends_page.schedule_push)
         if key in ("remind_on", "remind_time", "pet_name"):
             if key == "remind_on" and value:
                 notify.ask_permission()  # Android 13+: "allow notifications?"
