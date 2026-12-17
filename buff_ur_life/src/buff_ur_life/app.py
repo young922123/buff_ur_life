@@ -17,10 +17,11 @@ from pathlib import Path
 import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
-from . import android_pet, assets, notify, pet, pet_overlay
+from . import android_pet, assets, avatar, notify, pet, pet_overlay, social
 from .batching import batch_layout, batched, frozen_window, set_widths_with_one_layout
 from .account import Account
 from .friends import FriendsPage
+from .gifts import GiftFlow, received_text
 from .login import LoginScreen
 from .mood_scene import MoodScene
 from .tutorial import Tutorial
@@ -192,6 +193,47 @@ class BuffUrLife(toga.App):
         """Signed in: back up what changed here, or take the account's newer backup."""
         if await self.account.sync_at_start():
             self.rebuild_for_new_data()
+        await self.check_gifts()
+
+    # ------------------------------------------------------------ 送牛奶 / 小卡片
+
+    def open_gifts(self, friend):
+        """The milk on a friend's bar: the 送牛奶 screens, in place of the app."""
+        self.gift_flow = GiftFlow(self, friend, self.close_gifts)
+        self._gift_dragger, Drawn.page_dragger = Drawn.page_dragger, None
+        if self.floating_pet():
+            self.desk_pet.set_shown(False)
+        with frozen_window(self.main_window):
+            self.main_window.content = self.gift_flow.box
+
+    def close_gifts(self):
+        self.gift_flow = None
+        Drawn.page_dragger = getattr(self, "_gift_dragger", None)
+        with frozen_window(self.main_window):
+            self.main_window.content = self.root_box
+        if self.floating_pet():
+            self.desk_pet.set_shown(self.page != HOME)
+        self.loop.call_soon(lambda: (self.fit_pages(force=True),
+                                     self.show_page(self.page, animate=False),
+                                     self.reanchor_pet()))
+
+    async def check_gifts(self):
+        """TEMP receiving (the real design comes later): each gift you haven't seen
+        pops up once, then it's marked read."""
+        if not self.account.signed_in or getattr(self, "_checking_gifts", False):
+            return
+        self._checking_gifts = True
+        try:
+            user_id = self.account.session["user_id"]
+            gifts = await self.account.run(social.unread_gifts, user_id)
+            for gift in gifts:
+                title, text = received_text(gift)
+                await self.main_window.dialog(toga.InfoDialog(title, text))
+            await self.account.run(social.mark_gifts_read, [g["id"] for g in gifts])
+        except social.SocialError:
+            pass  # (no gifts table yet, offline...): try again next time
+        finally:
+            self._checking_gifts = False
 
     def rebuild_for_new_data(self):
         """The data was replaced (signed in, a newer backup): rebuild every page with it."""
@@ -922,7 +964,8 @@ class BuffUrLife(toga.App):
         if getattr(self, "tutorial", None) is not None:
             self.tutorial.go(step)  # swiping through the tutorial's cards
             return
-        if getattr(self, "settings_open", False) or getattr(self, "login", None) is not None:
+        if (getattr(self, "settings_open", False) or getattr(self, "login", None) is not None
+                or getattr(self, "gift_flow", None) is not None):
             return
         index = self.page + step
         if 0 <= index < len(self.pages):
@@ -946,15 +989,16 @@ class BuffUrLife(toga.App):
         gear = IconCircle(self.t, "icons/settings.png", 58, lambda w: self.open_settings())
         header = toga.Box(children=[self.date_pill.canvas, gear.canvas],
                           style=Pack(direction=ROW, gap=12, background_color=self.t["bg"]))
-        self.pet_view = PetView(self.t, s["pet"], "")
-        pat = Pill(self.t, "摸摸", height=38, size=13, bold=False, width=112,
-                   bg=self.t["accent"], fg=self.t["accent_text"], on_press=lambda w: self.on_pat())
+        # tap the pet to pet it (no 摸摸 button any more; design: home.png)
+        self.pet_view = PetView(self.t, s["pet"], "", on_pet=self.on_pat)
         # 今天的固定行程（上課、考試…）排在上面，往下捲是今天要做的任務
         self.home_fixed_list = self.column(gap=8)
         self.home_list = self.column(gap=8)
         self.home_cards = []
-        page.add(header, self.pet_view.canvas, self.centered(pat.canvas),
-                 Heading(self.t, "今日行程").canvas, self.home_fixed_list,
+        # 今日行程 only on days with fixed events (the design shows just 今日任務)
+        self.home_fixed_section = self.column(gap=8)
+        self.home_fixed_heading = Heading(self.t, "今日行程")
+        page.add(header, self.pet_view.canvas, self.home_fixed_section,
                  Heading(self.t, "今日任務").canvas, self.home_list)
         return page
 
@@ -995,9 +1039,13 @@ class BuffUrLife(toga.App):
         self.home_list.clear()
         self.home_cards = []
         fixed = [x for x in items if x.kind == "fixed"]  # items_on already sorts by time
-        for box, tasks, empty in ((self.home_fixed_list, fixed, "今天沒有固定行程"),
+        # (taken out of the page rather than hidden: a hidden canvas stayed drawn on Windows)
+        self.home_fixed_section.clear()
+        if fixed:
+            self.home_fixed_section.add(self.home_fixed_heading.canvas, self.home_fixed_list)
+        for box, tasks, empty in ((self.home_fixed_list, fixed, None),
                                   (self.home_list, flex, "今天沒有任務，好好休息 ☕")):
-            if not tasks:
+            if not tasks and empty:
                 box.add(self.label(empty, 12, color=self.t["sub"], align=CENTER, margin_top=4))
             for task in tasks:
                 card = TaskCard(self.t, task, subtitle(task, self.today),
@@ -1008,7 +1056,7 @@ class BuffUrLife(toga.App):
     def on_pat(self):
         self.store.affection += 1
         self.store.save()
-        self.pet_view.pat(
+        self.pet_view.pet(
             pet.pat_line(self.species), self.home_pet_message, self.home_pet_state
         )
 
@@ -1582,6 +1630,9 @@ class BuffUrLife(toga.App):
                                            style=Pack(width=110))
         self.ed_weekly = toga.Switch("每週重複（課表）", value=task.weekly,
                                      style=Pack(color=t["heading"], background_color=t["bg"]))
+        self.ed_shared = toga.Switch("讓好友看到這個行程（固定行程才會分享；任務不會）",
+                                     value=task.shared,
+                                     style=Pack(color=t["heading"], background_color=t["bg"]))
 
         def row(*children):
             return toga.Box(children=list(children),
@@ -1599,7 +1650,7 @@ class BuffUrLife(toga.App):
             self.label("日期 / 時間", 11, color=t["sub"]), row(self.ed_day, self.ed_time),
             self.label("期限", 11, color=t["sub"]), row(self.ed_due, self.ed_due_time),
             row(self.label("需要幾分鐘", 11, color=t["sub"], margin_top=6), self.ed_minutes),
-            self.ed_weekly,
+            self.ed_weekly, self.ed_shared,
             self.label("備註", 11, color=t["sub"]), self.ed_note,
         )
         buttons = row(
@@ -1692,6 +1743,7 @@ class BuffUrLife(toga.App):
         task.day, task.time, task.due, task.due_time = day, time, due, due_time
         task.minutes = int(self.ed_minutes.value or 30)
         task.weekly = bool(self.ed_weekly.value) and kind == "fixed"
+        task.shared = bool(self.ed_shared.value)
         task.pinned = kind == "flex" and day is not None  # 你自己指定的時間，AI 不會再移動
         if self._is_pending_task(task):
             self.editing = None
@@ -2060,39 +2112,52 @@ class BuffUrLife(toga.App):
                       else "已清除，改用環境變數 ANTHROPIC_API_KEY", 10, indent=14)
 
     def avatar_image(self):
+        if getattr(self, "_avatar", None) is not None:
+            return self._avatar
         path = self.store.settings.get("avatar") or ""
         if path and Path(path).exists():
             try:
-                return toga.Image(path)
+                return toga.Image(src=Path(path).read_bytes())
             except Exception:  # not a picture toga can open
                 return None
         return None
 
     async def on_pick_avatar(self):
-        """Pick a picture for the round avatar at the top of the settings page."""
+        """Pick a picture for the round avatar at the top of the settings page: it is
+        cut into a round icon, kept on this device and (signed in) put in the profile,
+        where friends see it and other devices get it."""
         try:
-            chosen = await self.main_window.dialog(toga.OpenFileDialog(
-                "選一張大頭貼", file_types=["png", "jpg", "jpeg", "gif", "bmp"]))
-        except NotImplementedError:  # e.g. Android: toga has no file picker there
-            await self.main_window.dialog(toga.InfoDialog(
-                "大頭貼", "這個裝置還不能從 App 裡選圖片，請在電腦版設定大頭貼。"))
-            return
-        if not chosen:
-            return
-        source = Path(chosen)
-        dest = Path(self.paths.data) / f"avatar{source.suffix.lower()}"
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, dest)
-            image = toga.Image(dest)
+            data = await avatar.pick_picture(self)
+            if not data:
+                return
+            png = await self.loop.run_in_executor(None, avatar.round_icon, data)
+            self.save_avatar(png)
         except Exception as e:
             await self.main_window.dialog(toga.ErrorDialog("換不了大頭貼", str(e)))
             return
+        self.show_setting_status("大頭貼換好了 ✓")
+        if self.account.signed_in:
+            try:
+                user_id = self.account.session["user_id"]
+                await self.account.run(
+                    lambda: social.update_profile(user_id, avatar=avatar.to_text(png)))
+                self.friends_page.me = dict(self.friends_page.me or {},
+                                            avatar=avatar.to_text(png))
+            except social.SocialError as e:
+                self.show_setting_status(f"大頭貼存在這台裝置了，但上傳失敗：{e}", error=True)
+
+    def save_avatar(self, png):
+        """Keep a round icon (PNG bytes) as this device's avatar and show it."""
+        dest = Path(self.paths.data) / "avatar.png"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(png)
         self.store.settings["avatar"] = str(dest)
         self.store.save()
-        self.avatar_view.image = image
-        self.avatar_view.redraw()
-        self.show_setting_status("大頭貼換好了 ✓")
+        image = toga.Image(src=png)  # (not the path: toga caches images by path)
+        self._avatar = image
+        if getattr(self, "avatar_view", None) is not None:
+            self.avatar_view.image = image
+            self.avatar_view.redraw()
 
     def on_clear_done(self, widget):
         self.store.tasks = [x for x in self.store.tasks if not x.done]

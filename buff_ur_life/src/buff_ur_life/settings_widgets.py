@@ -317,7 +317,7 @@ class AvatarView(Drawn):
         cx, cy, r = w / 2, self.R + 4, self.R
         if self.image is not None:
             p.circle(cx, cy, r, "#FFFFFF" if not self.t.get("dark") else self.t["card"])
-            draw_in_circle(p, self.image, cx, cy, r, fill=0.7)  # fits inside the circle
+            draw_in_circle(p, self.image, cx, cy, r, fill=1.0)  # already a round icon
             p.arc(cx, cy, r, 0, 2 * math.pi, row_colors(self.t)[0], 6)
         else:
             draw_landscape(p, cx, cy, r)

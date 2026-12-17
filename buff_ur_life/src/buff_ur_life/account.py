@@ -110,11 +110,32 @@ class Account:
         try:
             await self.run(social.ensure_profile, user_id, session.get("email"), s["user_name"])
             s["profile_for"] = user_id
+            await self._sync_avatar(user_id)
         except social.SocialError:
             pass  # the 好友 page retries and shows the problem
         s["cloud_dirty"] = True
         self._save_quietly()
         await self.upload()
+
+    async def _sync_avatar(self, user_id):
+        """大頭貼: the profile's icon comes to this device; or, if the profile has none
+        yet, this device's icon goes up to it."""
+        from . import avatar
+
+        profile = await self.run(social.get_profile, user_id)
+        stored = avatar.from_text((profile or {}).get("avatar"))
+        if stored:
+            self.app.save_avatar(stored)
+            return
+        path = self.store.settings.get("avatar")
+        if path:
+            from pathlib import Path
+
+            try:
+                png = await self.run(avatar.round_icon, Path(path).read_bytes())
+                await self.run(lambda: social.update_profile(user_id, avatar=avatar.to_text(png)))
+            except (OSError, ValueError):
+                pass
 
     def _restore_merging(self, backup):
         local_tasks = list(self.store.tasks)

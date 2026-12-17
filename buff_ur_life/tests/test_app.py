@@ -271,3 +271,20 @@ def test_subtitle():
     assert subtitle(t, TODAY) == "明日23:59截止"
     t.note, t.time = "普通，下週一截止", "14:00"
     assert subtitle(t, TODAY) == "14:00 · 普通，下週一截止"
+
+
+def test_only_shared_fixed_events_go_to_friends():
+    from buff_ur_life.social import schedule_for_sharing
+
+    tasks = [
+        Task("期末考", kind="fixed", day="2026-11-06", time="10:00"),
+        Task("看醫生", kind="fixed", day="2026-11-07", time="09:00", shared=False),
+        Task("寫報告", day="2026-11-06", time="14:00"),  # a task: never shared
+        Task("社團", kind="fixed", day="2026-09-01", time="18:00", weekly=True),
+    ]
+    shared = schedule_for_sharing(tasks, TODAY)
+    assert [i["t"] for i in shared] == ["社團", "期末考"]
+    assert all(i["k"] == "fixed" for i in shared)
+    # an old data file without the field still shares its events
+    old = Task.from_dict({"title": "上機考", "kind": "fixed", "day": "2026-11-08"})
+    assert old.shared and [i["t"] for i in schedule_for_sharing([old], TODAY)] == ["上機考"]

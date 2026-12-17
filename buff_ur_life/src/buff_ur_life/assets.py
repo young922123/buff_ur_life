@@ -24,14 +24,16 @@ PETS = {
     "賓士貓": {
         "species": "cat",
         "label": "貓咪",  # name under its picture in the settings
-        "normal": "pets/阿奇/阿奇_正常狀態.PNG",
+        "normal": "pets/阿奇/home_cat.png",  # the clean drawing (home.png, petted.GIF frame 0)
         "happy": "pets/阿奇/阿奇_摸摸.PNG",
-        "complete": "pets/阿奇/阿奇_伸懶腰.PNG",
+        "complete": "pets/阿奇/home_cat.png",  # (the day's done: the yawn clip, then stars)
         **EFFECTS,
         "roll": "pets/roll",
+        "petted": "pets/petted",  # 摸摸 (tap the pet on 主頁): tools/extract_petted.py
+        "done": "pets/yawn",  # 今天的任務全部完成: played once (same tool)
         "hop": "pets/hop",
         "run": "pets/run",  # older run frames, used if hop/ is missing
-        "scale": {"normal": 0.72, "happy": 0.72},
+        "scale": {"normal": 0.62, "happy": 0.72, "complete": 0.62},  # home_cat.png is cropped tight
     },
     "邊境牧羊犬": {
         "species": "dog",
@@ -40,6 +42,7 @@ PETS = {
         **EFFECTS,
         "roll": "pets/dog/roll",
         "hop": "pets/dog/hop",
+        "done": "pets/dog/done",  # 今天的任務全部完成: dog_finish.gif
         "scale": {"normal": 0.72, "happy": 0.72, "complete": 0.72},
     },
 }
@@ -47,7 +50,7 @@ DEFAULT_PET = "賓士貓"
 
 # Visible artwork bounds, normalized to the source image size.
 PET_VISIBLE_BOUNDS = {
-    PETS["賓士貓"]["normal"]: (59 / 715, 19 / 758, 671 / 715, 1.0),
+    PETS["賓士貓"]["normal"]: (0.0123, 0.0115, 0.9877, 0.9885),
     PETS["賓士貓"]["happy"]: (101 / 749, 53 / 803, 691 / 749, 1.0),
     PETS["邊境牧羊犬"]["normal"]: (2 / 518, 2 / 570, 516 / 518, 568 / 570),
 }
@@ -96,11 +99,45 @@ def pet_scale(pet_name, state):
     return PETS[pet_key(pet_name)].get("scale", {}).get(state, 1.0)
 
 
+def petted_frames(pet_name):
+    """The pet's 被摸 animation: (frames.json info, [image names]) or (None, [])."""
+    return clip_frames(pet_name, "petted")
+
+
+def clip_frames(pet_name, clip):
+    """One of the pet's home-page clips ("petted", "done"): (frames.json info,
+    [image names]) or (None, []) if the pet doesn't have it."""
+    folder = PETS.get(pet_key(pet_name), {}).get(clip)
+    if not folder:
+        return None, []
+    try:
+        import json
+
+        info = json.loads(path(f"{folder}/frames.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, []
+    names = [f"{folder}/{i}.png" for i in range(info.get("count", 0))]
+    return info, [n for n in names if path(n).exists()]
+
+
 def pet_effect(pet_name, effect):
     """Return an optional decorative image for a pet state."""
     pet = PETS.get(pet_name, {})
     name = pet.get(effect)
     return image(name) if name else None
+
+
+# The bottom cat's run between pages: True = mirrored (running left) when going to the
+# previous page; False = always the original frames.
+MIRROR_RUN_LEFT = True
+# Which way the bottom cat sits when it isn't running: always the original picture, so
+# the tail is always on the same side (also after running left).
+SIT_FACING = "right"
+
+
+def run_facing(step):
+    """Which way the bottom cat runs for a page change of `step` (+1 next, -1 previous)."""
+    return "left" if step < 0 and MIRROR_RUN_LEFT else "right"
 
 
 def move_frame_paths(facing, pet_name=DEFAULT_PET):

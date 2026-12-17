@@ -20,12 +20,12 @@ from datetime import date, datetime, timedelta
 import toga
 from toga.style.pack import COLUMN, ROW, Pack
 
-from . import social
+from . import assets, avatar, social
 from .batching import batched
 from .calendar_view import MONTHS_CN, MonthView
 from .scheduler import WEEKDAY_CN, items_on
 from .settings_widgets import draw_in_circle, draw_landscape
-from .widgets import ArrowHeader, Drawn, Pill, Segmented, font
+from .widgets import ArrowHeader, Drawn, Pill, Segmented, draw_fitted, font
 
 PERSON_COLORS = ["#A8B590", "#C58A6A", "#D99A9A", "#8FA9C4", "#B39DDB", "#E0B86B", "#7FB5A8"]
 REFRESH_AFTER = 30  # s: entering the page re-loads friends if the data is older than this
@@ -56,9 +56,11 @@ class FriendBar(Drawn):
 
     HEIGHT = 84
 
-    def __init__(self, t, name, message, milk=0, avatar=None, is_me=False, on_press=None):
+    def __init__(self, t, name, message, milk=0, avatar=None, is_me=False, on_press=None,
+                 on_milk=None):
         super().__init__(t, height=self.HEIGHT, on_press=on_press)
         self.name, self.message, self.milk = name, message, milk
+        self.on_milk = on_milk  # friends' bars: the milk on the right sends them a milk
         self.avatar, self.is_me = avatar, is_me
 
     def paint(self, p, w, h):
@@ -73,7 +75,11 @@ class FriendBar(Drawn):
         else:
             draw_landscape(p, cx, cy, r)
         right = w - 24
-        if self.milk:
+        milk = assets.image("gifts/milk.png") if self.on_milk else None
+        if milk is not None:  # (design: milk.png on the right of each friend's bar)
+            draw_fitted(p, milk, w - 62, cy - 24, 32, 48)
+            right = w - 76
+        elif self.milk:
             draw_milk(p, w - 50, cy, 1.0)
             right = w - 76
         x0 = cx + r + 18
@@ -89,6 +95,21 @@ class FriendBar(Drawn):
         else:  # too little room beside the name: the message goes underneath
             p.text(name, x0, cy - 11, t["title"], nf)
             p.text(p.fit(message, right - x0, mf), x0, cy + 13, color, mf)
+
+
+def _friend_bar_press(self, x, y):
+    w, _ = self.size
+    if self.on_milk is not None and x >= w - 76:
+        self.on_milk()
+    elif self.on_press:
+        self.on_press(self)
+
+
+FriendBar.press = _friend_bar_press
+
+
+async def app_gifts(app):
+    await app.check_gifts()
 
 
 class PlusCircle(Drawn):
@@ -320,7 +341,9 @@ class FriendsPage:
             ], style=Pack(direction=ROW, gap=8, background_color=t["bg"])))
         for friend in self.friends:
             bars.add(FriendBar(t, friend.get("name") or friend.get("username", ""),
-                               friend.get("message", ""), friend.get("milk", 0)).canvas)
+                               friend.get("message", ""), friend.get("milk", 0),
+                               avatar.image_from_text(friend.get("avatar")),
+                               on_milk=lambda f=friend: app.open_gifts(f)).canvas)
         self.body.add(bars)
         if self.loaded_at is not None and not self.friends and not self.error:
             self.body.add(app.label("還沒有好友。按右上角的 ＋，輸入朋友的帳號名稱加好友。", 11,
@@ -369,7 +392,8 @@ class FriendsPage:
         out = [("me", "我", PERSON_COLORS[0], self.app.avatar_image())]
         for i, friend in enumerate(self.friends):
             out.append((friend["id"], friend.get("name") or friend.get("username", ""),
-                        PERSON_COLORS[(i + 1) % len(PERSON_COLORS)], None))
+                        PERSON_COLORS[(i + 1) % len(PERSON_COLORS)],
+                        avatar.image_from_text(friend.get("avatar"))))
         return out
 
     def shown(self):
@@ -550,6 +574,7 @@ class FriendsPage:
             self.me, self.friends, self.error = me, friends, None
             self.selected |= new  # newly seen friends start shown
             self.loaded_at = datetime.now()
+            asyncio.ensure_future(app_gifts(self.app))  # TEMP receiving
         except social.SocialError as e:
             self.error = str(e)
         finally:

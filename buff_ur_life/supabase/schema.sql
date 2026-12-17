@@ -15,7 +15,7 @@ create table if not exists public.profiles (
   name        text not null default '',
   message     text not null default '' check (char_length(message) <= 60),  -- 留言
   milk        integer not null default 0,              -- the milk on a bar (display only for now)
-  schedule    jsonb not null default '[]'::jsonb,      -- fixed events + scheduled tasks, shared with friends
+  schedule    jsonb not null default '[]'::jsonb,      -- fixed events (行程) the user shares with friends; never tasks
   updated_at  timestamptz not null default now()
 );
 
@@ -41,6 +41,10 @@ create or replace function public.account_name(email text) returns text
     select lower(case when email like '%@buffurlife.app' then split_part(email, '@', 1) else email end)
   $$;
 
+-- 大頭貼: a small round PNG (base64) that friends see; at most ~200 KB.
+alter table public.profiles add column if not exists avatar text
+  check (avatar is null or char_length(avatar) <= 270000);
+
 -- Upgrade: friends were added by a 6-digit 好友 ID before; now by account name.
 alter table public.profiles add column if not exists username text;
 update public.profiles p set username = public.account_name(u.email)
@@ -62,6 +66,19 @@ end $$;
 alter table public.profiles enable row level security;
 alter table public.friendships enable row level security;
 alter table public.user_data enable row level security;
+
+-- 送牛奶 / 小卡片: gifts between friends.
+create table if not exists public.gifts (
+  id            bigint generated always as identity primary key,
+  sender_id     uuid not null references public.profiles(id) on delete cascade,
+  recipient_id  uuid not null references public.profiles(id) on delete cascade,
+  kind          text not null check (kind in ('milk', 'card')),
+  card_color    text check (card_color in ('blue', 'green', 'purple')),
+  message       text check (char_length(message) <= 100),
+  created_at    timestamptz not null default now(),
+  read_at       timestamptz                              -- when the recipient saw it
+);
+alter table public.gifts enable row level security;
 
 -- ---------------------------------------------------------------- who may do what
 
@@ -109,8 +126,27 @@ create policy "user_data: only yours" on public.user_data
   for all to authenticated
   using (id = (select auth.uid())) with check (id = (select auth.uid()));
 
-revoke all on public.profiles, public.friendships, public.user_data from anon;
+-- Gifts: you send only as yourself and only to a friend; sender and recipient see
+-- them; only the recipient marks them read.
+drop policy if exists "gifts: send to a friend" on public.gifts;
+create policy "gifts: send to a friend" on public.gifts
+  for insert to authenticated
+  with check (sender_id = (select auth.uid())
+              and exists (select 1 from public.friendships f
+                          where f.user_id = sender_id and f.friend_id = recipient_id));
+drop policy if exists "gifts: yours" on public.gifts;
+create policy "gifts: yours" on public.gifts
+  for select to authenticated
+  using (sender_id = (select auth.uid()) or recipient_id = (select auth.uid()));
+drop policy if exists "gifts: mark yours read" on public.gifts;
+create policy "gifts: mark yours read" on public.gifts
+  for update to authenticated
+  using (recipient_id = (select auth.uid())) with check (recipient_id = (select auth.uid()));
+
+revoke all on public.profiles, public.friendships, public.user_data, public.gifts from anon;
 grant usage on schema public to authenticated;
 grant select, insert, update on public.profiles to authenticated;
 grant select, insert, delete on public.friendships to authenticated;
 grant select, insert, update, delete on public.user_data to authenticated;
+grant select, insert on public.gifts to authenticated;
+grant update (read_at) on public.gifts to authenticated;

@@ -341,7 +341,7 @@ class AndroidPetOverlay:
     # ---------------------------------------------------------------- hop
 
     def run(self, step):
-        self.facing = "right" if step > 0 else "left"
+        self.facing = assets.run_facing(step)  # original frames (see assets)
         count = len(self.frames[self.facing])
         if not count:
             return
@@ -363,6 +363,7 @@ class AndroidPetOverlay:
                 await asyncio.sleep(1 / 120)
         finally:
             self.task = None
-            self.frame = 0  # sit, still facing the way it ran
+            # sit in the original pose: the tail always on the same side, however it ran
+            self.frame, self.facing = 0, assets.SIT_FACING
             if not self.transforming and self.views is not None:
                 self._place_rest()

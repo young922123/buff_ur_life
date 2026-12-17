@@ -845,7 +845,7 @@ class DesktopPet(Drawn):
 
     def run(self, step):
         """Play the run animation; step > 0 = moving to the next page, < 0 = previous."""
-        self.facing = "right" if step > 0 else "left"
+        self.facing = assets.run_facing(step)  # original frames (see assets)
         count = len(assets.run_frames(self.facing, self.pet_name))
         if not count:
             return
@@ -868,7 +868,8 @@ class DesktopPet(Drawn):
                 await asyncio.sleep(1 / 120)
         finally:
             self.task = None
-            self.frame = 0  # sit, still facing the way it ran (mirrored after running left)
+            # sit in the original pose: the tail always on the same side, however it ran
+            self.frame, self.facing = 0, assets.SIT_FACING
             self.redraw()
 
     def paint(self, p, w, h):
@@ -908,11 +909,16 @@ def _align_image_visible_bounds(visible_bounds, target_bounds):
 
 
 class PetView(Drawn):
-    """主頁的寵物插畫（設計稿原圖）+ 想法泡泡。"""
+    """主頁：寵物說的一句話（上面一行字）+ 寵物插畫。點寵物就是摸摸（on_pet），
+    有 petted 動畫的寵物會播放它（設計稿 home.png、petted.GIF）。"""
 
-    def __init__(self, t, pet_name, message):
-        super().__init__(t, height=190)
+    TEXT_H = 46  # the line(s) of text above the pet
+
+    def __init__(self, t, pet_name, message, on_pet=None):
+        super().__init__(t, height=300)
         self.pet_name, self.message = pet_name, message
+        self.on_pet = on_pet
+        self.petting = None  # frame of the petted animation being shown, else None
         self.state = "normal"
         self.frame = 0
         self.animation_task = None
@@ -932,9 +938,63 @@ class PetView(Drawn):
             self._cancel_animation()
             self.state = state
             self.frame = 0
-            if state == "complete" and assets.pet_effect(self.pet_name, "star1"):
-                self.animation_task = asyncio.ensure_future(self._animate_complete())
+            if state == "complete":
+                info, frames = assets.clip_frames(self.pet_name, "done")
+                if frames:  # all of today's tasks done: a big yawn first, then the stars
+                    self.animation_task = asyncio.ensure_future(
+                        self._animate_clip(info, frames, self._start_stars))
+                else:
+                    self._start_stars()
         self.redraw()
+
+    def _start_stars(self):
+        if self.state == "complete" and assets.pet_effect(self.pet_name, "star1"):
+            self.animation_task = asyncio.ensure_future(self._animate_complete())
+        self.redraw()
+
+    def pet(self, message, return_message, return_state):
+        """Petted: play the pet's petted animation (falls back to the heart animation)."""
+        info, frames = assets.petted_frames(self.pet_name)
+        if not frames:
+            self.pat(message, return_message, return_state)
+            return
+        self._cancel_animation()
+        self.message = message
+        def after():
+            self.show(return_message, return_state)
+            if self.state == "complete" and self.animation_task is None:
+                self._start_stars()  # (petting stopped them; the day is still done)
+
+        self.animation_task = asyncio.ensure_future(self._animate_clip(info, frames, after))
+
+    async def _animate_clip(self, info, frames, after):
+        """Play a clip (petted, yawn) once, its pet lined up on the home picture; then
+        after() (unless something else has taken over meanwhile)."""
+        task = asyncio.current_task()
+        self.clip = (info, frames)
+        loop = asyncio.get_running_loop()
+        step = float(info.get("frame_time", 0.11))
+        try:
+            start = loop.time()
+            while (i := int((loop.time() - start) / step)) < len(frames):
+                if i != self.petting:
+                    self.petting = i
+                    self.redraw()
+                await asyncio.sleep(1 / 60)
+        finally:
+            self.petting = None
+            if self.animation_task is task:
+                self.animation_task = None
+                after()
+
+    def press(self, x, y):
+        """A tap on the pet (not on the text) pets it."""
+        if self.on_pet is None or self.pet_visible is None:
+            return
+        px, py, pw, ph = self.pet_visible
+        margin = 14
+        if px - margin <= x <= px + pw + margin and py - margin <= y <= py + ph + margin:
+            self.on_pet()
 
     def pat(self, message, return_message, return_state):
         self._cancel_animation()
@@ -950,6 +1010,7 @@ class PetView(Drawn):
         task, self.animation_task = self.animation_task, None
         if task is not None:
             task.cancel()
+        self.petting = None
 
     def stop_animation(self):
         self._cancel_animation()
@@ -979,83 +1040,79 @@ class PetView(Drawn):
                 self.redraw()
 
     def paint(self, p, w, h):
-        r = min(w * 0.17, 74)
-        bx, by = w - r - 6, h * 0.48
-        box_w = bx - r * 0.75  # 寵物可以用到泡泡左邊為止
-        name, img = assets.pet_image(self.pet_name, self.state, self.t.get("dark"))
-        cat_x, cat_y = 4, 0
-        cat_w, cat_h = box_w * 0.84, h
-        scale = assets.pet_scale(self.pet_name, self.state)
+        t = self.t
+        # the pet's line, left-aligned on top (design: home.png)
+        f = font(13)
+        tx = max(12, w * 0.1)
+        for i, line in enumerate(p.wrap(self.message or "", w - tx - 12, f, 2)):
+            p.text(line, tx, 14 + i * 20, t["sub"] if not t.get("dark") else t["title"], f)
+        # the pet, centred below
+        top = self.TEXT_H
+        cat_h = h - top - 4
+        cat_w = min(w * 0.8, cat_h * 1.15)
+        cat_x, cat_y = (w - cat_w) / 2, top
+        state = "normal" if self.petting is not None else self.state
+        name, img = assets.pet_image(self.pet_name, state, t.get("dark"))
+        # (the pets' scale was set for the old layout beside a thought bubble; here the
+        # pet has the middle of the page to itself, so it's drawn bigger)
+        scale = min(1.0, assets.pet_scale(self.pet_name, state) * 1.25)
         art_w, art_h = cat_w * scale, cat_h * scale
         art_x, art_y = cat_x + (cat_w - art_w) / 2, cat_y + (cat_h - art_h) / 2
         pet_x, pet_y, pet_w, pet_h = art_x, art_y, art_w, art_h
         if img is not None:
-            pet_x, pet_y, pet_w, pet_h = _fit_image_rect(
-                img.size, art_x, art_y, art_w, art_h
-            )
-            if self.state == "happy":  # line the pat picture up with the normal one
-                normal_name, normal_img = assets.pet_image(
-                    self.pet_name, "normal", self.t.get("dark")
-                )
+            pet_x, pet_y, pet_w, pet_h = _fit_image_rect(img.size, art_x, art_y, art_w, art_h)
+            if state == "happy":  # line the pat picture up with the normal one
+                normal_name, normal_img = assets.pet_image(self.pet_name, "normal", t.get("dark"))
                 normal_bounds = assets.PET_VISIBLE_BOUNDS.get(normal_name)
                 happy_bounds = assets.PET_VISIBLE_BOUNDS.get(name)
                 if normal_img is not None and normal_bounds and happy_bounds:
-                    normal_rect = _fit_image_rect(
-                        normal_img.size, art_x, art_y, art_w, art_h
-                    )
-                    left, top, right, bottom = normal_bounds
-                    normal_x, normal_y, normal_w, normal_h = normal_rect
-                    target_bounds = (
-                        normal_x + left * normal_w,
-                        normal_y + top * normal_h,
-                        (right - left) * normal_w,
-                        (bottom - top) * normal_h,
-                    )
-                    pet_x, pet_y, pet_w, pet_h = _align_image_visible_bounds(
-                        happy_bounds, target_bounds
-                    )
+                    nx, ny, nw, nh = _fit_image_rect(normal_img.size, art_x, art_y, art_w, art_h)
+                    left, top_, right, bottom = normal_bounds
+                    target = (nx + left * nw, ny + top_ * nh,
+                              (right - left) * nw, (bottom - top_) * nh)
+                    pet_x, pet_y, pet_w, pet_h = _align_image_visible_bounds(happy_bounds, target)
             self.pet_rect = (pet_x, pet_y, pet_w, pet_h)
             bounds = assets.PET_VISIBLE_BOUNDS.get(name) or (0, 0, 1, 1)
             self.pet_visible = (pet_x + bounds[0] * pet_w, pet_y + bounds[1] * pet_h,
                                 (bounds[2] - bounds[0]) * pet_w, (bounds[3] - bounds[1]) * pet_h)
-            if not self.hide_pet:
+            if self.hide_pet:
+                pass
+            elif self.petting is not None:
+                self._paint_petted(p)
+            else:
                 p.c.draw_image(img, pet_x, pet_y, pet_w, pet_h)
         else:
-            draw_missing(p, art_x, art_y, art_w, art_h, name, self.t["sub"])
+            draw_missing(p, art_x, art_y, art_w, art_h, name, t["sub"])
 
-        if self.state == "happy":
+        if self.state == "happy" and self.petting is None:
             heart = assets.pet_effect(self.pet_name, "heart")
             if heart is not None:
-                size = min(72, box_w * 0.36)
+                size = min(72, cat_w * 0.3)
                 progress = self.frame / 19
-                p.c.draw_image(
-                    heart,
-                    pet_x + pet_w * 0.77 - size * 0.25 + progress * 8,
-                    pet_y + pet_h * 0.02 - size * 0.12 - progress * 26,
-                    size, size,
-                )
-        elif self.state == "complete":
+                p.c.draw_image(heart, pet_x + pet_w * 0.77 - size * 0.25 + progress * 8,
+                               pet_y + pet_h * 0.02 - size * 0.12 - progress * 26, size, size)
+        elif self.state == "complete" and self.petting is None:
             star1 = assets.pet_effect(self.pet_name, "star1")
             star2 = assets.pet_effect(self.pet_name, "star2")
             if star1 is not None and star2 is not None:
-                size = min(78, cat_w * 0.4)
+                size = min(78, cat_w * 0.32)
                 upper_left = star1 if self.frame % 2 == 0 else star2
                 lower_right = star2 if self.frame % 2 == 0 else star1
-                draw_fitted(
-                    p, upper_left, art_x + art_w * 0.05, art_y + art_h * 0.06, size, size,
-                )
-                draw_fitted(
-                    p, lower_right, art_x + art_w * 0.62,
-                    art_y + art_h * 0.56, size, size,
-                )
+                # around the pet, not on it: by its head (upper left) and its tail (right)
+                vx, vy, vw, vh = self.pet_visible or (art_x, art_y, art_w, art_h)
+                size = min(size, vw * 0.3)
+                draw_fitted(p, upper_left, vx - size * 0.85, vy - size * 0.1, size, size)
+                draw_fitted(p, lower_right, vx + vw - size * 0.05, vy + vh * 0.5, size, size)
 
-        # 想法泡泡
-        p.circle(bx - r * 0.98, by - r * 1.0, r * 0.09, "#FFFFFF", OUTLINE, 3)
-        p.circle(bx - r * 0.62, by - r * 0.93, r * 0.17, "#FFFFFF", OUTLINE, 3.5)
-        p.circle(bx, by, r, "#FFFFFF", OUTLINE, 4)
-        f = font(11)
-        lines = p.wrap(self.message, r * 1.45, f, 5)
-        line_h = 19
-        top = by - (len(lines) - 1) * line_h / 2
-        for i, line in enumerate(lines):
-            p.text(line, bx, top + i * line_h, "#111111", f, center=True)
+    def _paint_petted(self, p):
+        """Frame self.petting of the playing clip, its pet lined up on the normal one."""
+        info, frames = getattr(self, "clip", None) or assets.petted_frames(self.pet_name)
+        img = assets.image(frames[min(self.petting, len(frames) - 1)])
+        if img is None or not self.pet_visible:
+            return
+        l, t, r, b = info["pet"]  # frame 0's pet inside the frame, 0..1
+        fw, fh = img.size
+        vx, vy, vw, vh = self.pet_visible
+        s = vw / ((r - l) * fw)  # the petted pet as wide as the normal one...
+        x, y = vx - l * fw * s, vy + vh - b * fh * s  # ...and standing on the same spot
+        p.c.draw_image(img, x, y, fw * s, fh * s)

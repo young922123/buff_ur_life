@@ -21,6 +21,7 @@ class Task:
     weekly: bool = False  # 每週重複的固定行程（課表），從 `day` 那週開始
     pinned: bool = False  # 使用者手動指定了日期時間，AI 重新排程時不要動
     done: bool = False
+    shared: bool = True  # 固定行程：好友在「好友 › 行事曆」看得到（任務從不給好友看）
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
     def to_dict(self):

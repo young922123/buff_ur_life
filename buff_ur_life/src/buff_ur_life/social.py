@@ -116,12 +116,18 @@ def _request(method, table, query=None, body=None, prefer=None):
             raise SocialError("沒有權限（請確認已登入，且 Supabase 已執行最新的 supabase/schema.sql）。")
         if e.code == 409:
             raise _Conflict(payload.get("message", ""))
+        if payload.get("code") in ("42703", "PGRST204") and "avatar" in payload.get("message", ""):
+            raise _NoAvatarColumn("資料庫還沒有大頭貼欄位：請在 Supabase 重新執行 supabase/schema.sql。")
         raise SocialError(f"好友資料讀寫失敗（{e.code}）：{payload.get('message', '')}".strip("："))
     except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError):
         raise SocialError("連不上好友伺服器，請檢查網路連線。")
 
 
 class _Conflict(SocialError):
+    pass
+
+
+class _NoAvatarColumn(SocialError):
     pass
 
 
@@ -329,11 +335,20 @@ def save_cloud_data(user_id, data):
 
 # ------------------------------------------------------------------ profiles
 
-PROFILE_FIELDS = "id,username,name,message,milk,schedule"
+PROFILE_FIELDS = "id,username,name,message,milk,schedule,avatar"
+_OLD_FIELDS = "id,username,name,message,milk,schedule"  # before the avatar column existed
+
+
+def _profiles(query):
+    """Profiles matching `query`, with the avatar if the database has that column yet."""
+    try:
+        return _request("GET", "profiles", dict(query, select=PROFILE_FIELDS)) or []
+    except _NoAvatarColumn:
+        return _request("GET", "profiles", dict(query, select=_OLD_FIELDS)) or []
 
 
 def get_profile(user_id):
-    rows = _request("GET", "profiles", {"id": f"eq.{user_id}", "select": PROFILE_FIELDS})
+    rows = _profiles({"id": f"eq.{user_id}"})
     return rows[0] if rows else None
 
 
@@ -350,8 +365,7 @@ def friends(user_id):
     ids = [row["friend_id"] for row in links]
     if not ids:
         return []
-    rows = _request("GET", "profiles", {"id": f"in.({','.join(ids)})",
-                                         "select": PROFILE_FIELDS}) or []
+    rows = _profiles({"id": f"in.({','.join(ids)})"})
     by_id = {row["id"]: row for row in rows}
     return [by_id[i] for i in ids if i in by_id]
 
@@ -361,7 +375,7 @@ def add_friend(user_id, username):
     username = (username or "").strip().lstrip("@").lower()
     if not username:
         raise SocialError("請輸入朋友的帳號名稱。")
-    rows = _request("GET", "profiles", {"username": f"eq.{username}", "select": PROFILE_FIELDS})
+    rows = _profiles({"username": f"eq.{username}"})
     if not rows:
         raise SocialError(f"找不到帳號「{username}」。")
     friend = rows[0]
@@ -374,15 +388,42 @@ def add_friend(user_id, username):
     return friend
 
 
+# ------------------------------------------------------------------ gifts (送牛奶 / 小卡片)
+
+def send_gift(user_id, friend_id, kind, color=None, message=None):
+    body = {"sender_id": user_id, "recipient_id": friend_id, "kind": kind}
+    if kind == "card":
+        body.update(card_color=color, message=(message or "")[:100])
+    _request("POST", "gifts", body=body, prefer="return=minimal")
+
+
+def unread_gifts(user_id):
+    """Gifts sent to you that you haven't seen yet, oldest first, with the sender."""
+    return _request("GET", "gifts", {
+        "recipient_id": f"eq.{user_id}", "read_at": "is.null",
+        "select": "id,kind,card_color,message,created_at,"
+                  "sender:profiles!gifts_sender_id_fkey(name,username)",
+        "order": "created_at.asc"}) or []
+
+
+def mark_gifts_read(ids):
+    if ids:
+        _request("PATCH", "gifts", {"id": f"in.({','.join(str(i) for i in ids)})"},
+                 body={"read_at": datetime.now(timezone.utc).isoformat()},
+                 prefer="return=minimal")
+
+
 # ------------------------------------------------------------------ shared schedules
 
 def schedule_for_sharing(tasks, today=None):
-    """Your fixed events and scheduled tasks, compact, for friends to see."""
+    """Your fixed events (行程) that you let friends see, compact. Tasks are never shared."""
     today = today or date.today()
     lo = (today - timedelta(days=SHARE_PAST_DAYS)).isoformat()
     hi = (today + timedelta(days=SHARE_FUTURE_DAYS)).isoformat()
     items = []
     for t in tasks:
+        if t.kind != "fixed" or not getattr(t, "shared", True):
+            continue  # only 行程, and only the ones marked 讓好友看到
         if not t.day or not (t.weekly or lo <= t.day <= hi):
             continue
         items.append({"t": t.title, "k": t.kind, "d": t.day, "h": t.time,
