@@ -19,7 +19,9 @@ from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
 from . import android_pet, assets, notify, pet, pet_overlay
 from .batching import batch_layout, batched, frozen_window, set_widths_with_one_layout
+from .account import Account
 from .friends import FriendsPage
+from .login import LoginScreen
 from .mood_scene import MoodScene
 from .tutorial import Tutorial
 from . import theme as themes
@@ -134,6 +136,7 @@ class BuffUrLife(toga.App):
     def startup(self):
         # BUFF_UR_LIFE_DATA lets you try the app with a separate data file
         self.store = Store(os.environ.get("BUFF_UR_LIFE_DATA") or self.paths.data / "buff_ur_life.json")
+        self.account = Account(self)  # 帳號: signing in, the cloud backup
         self.page = HOME
         self.schedule_tab = 0  # 0 = 週計劃, 1 = 月計劃
         self.mood_tab = 0  # 0 = 好情緒罐罐, 1 = 壞情緒廢紙簍
@@ -178,8 +181,66 @@ class BuffUrLife(toga.App):
             self.desk_pet.start(shown=self.page != HOME)
         self.loop.create_task(self.reminder_loop())
         self.loop.call_later(1.0, self.update_notifications)
-        if not self.store.settings.get("tutorial_done"):
+        if self.account.signed_in:
+            self.loop.create_task(self.sync_at_start())
+        if not self.account.signed_in and not self.store.settings.get("login_skipped"):
+            self.show_login()  # 登入 first; the tutorial follows it
+        elif not self.store.settings.get("tutorial_done"):
             self.show_tutorial()  # first launch
+
+    async def sync_at_start(self):
+        """Signed in: back up what changed here, or take the account's newer backup."""
+        if await self.account.sync_at_start():
+            self.rebuild_for_new_data()
+
+    def rebuild_for_new_data(self):
+        """The data was replaced (signed in, a newer backup): rebuild every page with it."""
+        self.week_start = self.today - timedelta(days=self.today.weekday())
+        self.last_new, self.plan_warnings = [], []
+        self.friends_page.reset()
+        if getattr(self, "tutorial", None) is None and getattr(self, "login", None) is None:
+            with frozen_window(self.main_window):
+                self.build_ui()
+
+    # ------------------------------------------------------------ 登入 / 建立新帳號
+
+    def show_login(self, mode="login"):
+        """The 登入 screen in place of the app (first start, or 設定 ›「登入」)."""
+        if getattr(self, "login", None) is not None:
+            return
+        self.login = LoginScreen(self, self.close_login, mode)
+        self._login_dragger, Drawn.page_dragger = Drawn.page_dragger, None
+        if self.floating_pet():
+            self.desk_pet.set_shown(False)
+        with frozen_window(self.main_window):
+            self.main_window.content = self.login.box
+
+    def close_login(self, signed_in):
+        self.login = None
+        Drawn.page_dragger = getattr(self, "_login_dragger", None)
+        with frozen_window(self.main_window):
+            if signed_in:  # the data may be the account's now: rebuild everything
+                self.friends_page.reset()
+                self.build_ui()  # (puts the app -- or the open settings -- back)
+            else:
+                self.main_window.content = (self.settings_screen
+                                            if getattr(self, "settings_open", False)
+                                            else self.root_box)
+        if self.floating_pet() and not getattr(self, "settings_open", False):
+            self.desk_pet.set_shown(self.page != HOME)
+        self.loop.call_soon(lambda: (self.fit_pages(force=True),
+                                     self.show_page(self.page, animate=False),
+                                     self.reanchor_pet()))
+        if not self.store.settings.get("tutorial_done"):
+            self.loop.call_soon(self.show_tutorial)
+
+    async def on_sign_out(self):
+        if not await self.main_window.dialog(toga.ConfirmDialog(
+                "登出", "要登出嗎？這台裝置上的資料會留著，登入後會再和雲端同步。")):
+            return
+        await self.account.sign_out()
+        self.friends_page.reset()
+        self.rebuild_keep_scroll()
 
     # ------------------------------------------------------------ helpers
 
@@ -861,7 +922,7 @@ class BuffUrLife(toga.App):
         if getattr(self, "tutorial", None) is not None:
             self.tutorial.go(step)  # swiping through the tutorial's cards
             return
-        if getattr(self, "settings_open", False):
+        if getattr(self, "settings_open", False) or getattr(self, "login", None) is not None:
             return
         index = self.page + step
         if 0 <= index < len(self.pages):
@@ -1830,8 +1891,9 @@ class BuffUrLife(toga.App):
                               placeholder="sk-ant-…（空白 = 用 ANTHROPIC_API_KEY）"),
             self.key_status,
             self.label("按「AI 整理」時，你輸入的文字和兩週內的行程\n"
-                       "會傳給 Claude API 來排程；情緒罐罐的內容不會傳出去。\n"
-                       "資料都存在這台裝置上。",
+                       "會傳給 Claude API 來排程；情緒罐罐的內容不會傳給 Claude。\n"
+                       + ("資料存在這台裝置上，也會備份到你的帳號（好友看得到你的行程）。"
+                          if self.account.signed_in else "資料都存在這台裝置上。"),
                        10, color=t["sub"], margin=(0, 14)),
             ValueRow(t, "清除已完成的任務", icon=None, center=True,
                      on_press=lambda: self.on_clear_done(None)).canvas,
@@ -1843,19 +1905,23 @@ class BuffUrLife(toga.App):
         return page
 
     def account_rows(self):
-        """LOGIN: the 帳號 / 密碼 area, not working yet on purpose (login comes later).
-        Until then the 好友 page uses this device's own 好友 ID."""
+        """設定 › 帳號: who is signed in (and 登出), or a 登入 button."""
         t = self.t
-        account = toga.TextInput(placeholder="帳號（之後開放）", readonly=True,
-                                 style=self.input_style(margin=(0, 14)))
-        password = toga.PasswordInput(placeholder="密碼（之後開放）", readonly=True,
-                                      style=self.input_style(margin=(0, 14)))
-        login = toga.Button("登入", enabled=False, style=Pack(margin=(0, 14)))
-        code = self.store.settings.get("social_code")
-        note = ("登入功能之後開放。" + (f"現在用這台裝置的好友 ID：{code}" if code
-                                     else "現在用這台裝置當作帳號，打開「好友」頁就會拿到好友 ID。"))
-        return [account, password, login,
-                self.label(note, 10, color=t["sub"], margin=(0, 14))]
+        if self.account.signed_in:
+            rows = [ValueRow(t, f"已登入：{self.account.name}", icon=None, center=True).canvas,
+                    self.label(f"朋友輸入你的帳號名稱「{self.account.name}」就能加你好友。", 11,
+                               color=t["sub"], margin=(0, 14))]
+            rows.append(self.label("任務、行程和設定會自動備份到雲端（Claude API key 只存在這台裝置）。",
+                                   10, color=t["sub"], margin=(0, 14)))
+            rows.append(ValueRow(t, "登出", icon=None, danger=True,
+                                 on_press=lambda: asyncio.ensure_future(self.on_sign_out())).canvas)
+            return rows
+        return [
+            ValueRow(t, "登入 / 建立新帳號", icon=None, center=True,
+                     on_press=lambda: self.show_login()).canvas,
+            self.label("還沒登入：任務與行程只存在這台裝置。登入後會備份到雲端，也能加好友。",
+                       10, color=t["sub"], margin=(0, 14)),
+        ]
 
     def setting_text(self, key):
         """What a pencil row shows for a setting."""

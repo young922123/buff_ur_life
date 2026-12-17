@@ -4,7 +4,7 @@ Two tabs (設計稿 15、19、20):
 
 * 好友 — a bar for you (on top) and one per friend: picture, name, their 留言 (tap your
   own bar to write yours) and, display only, a milk bottle. ＋ adds a friend by their
-  6-digit 好友 ID.
+  account name (帳號名稱).
 * 行事曆 — you and your friends as circles on top: tap one to show / hide their
   schedule, each person in their own colour, by month or by week. 「尋找共同空檔」 lists
   times when nobody selected has anything.
@@ -251,10 +251,25 @@ class FriendsPage:
     @batched
     def refresh(self):
         self.body.clear()
-        if self.tab == 0:
+        if not self.app.account.signed_in:
+            self.build_signed_out()
+        elif self.tab == 0:
             self.build_list()
         else:
             self.build_calendar()
+
+    def build_signed_out(self):
+        app, t = self.app, self.t
+        self.body.add(app.label("登入後就能加好友、互相留言，還能把大家的行程疊在一起找共同空檔。",
+                                13, color=t["sub"], align="center", margin=(24, 8, 8, 8)))
+        login = Pill(t, "登入 / 建立帳號", height=48, size=15, width=220, bg=t["accent"],
+                     fg=t["accent_text"], on_press=lambda w: app.show_login())
+        self.body.add(app.centered(login.canvas))
+
+    def reset(self):
+        """Signed out (or another account signed in): forget the loaded friends."""
+        self.me, self.friends, self.error, self.loaded_at = None, [], None, None
+        self.selected, self.pushed, self.free = {"me"}, None, None
 
     def status_text(self):
         if self.error:
@@ -273,12 +288,11 @@ class FriendsPage:
                           style=Pack(direction=ROW, background_color=t["bg"], margin=(8, 4, 0, 4)))
         line = toga.Box(style=Pack(height=1, background_color=t["sub"]))
         self.body.add(header, line)
-        code = s.get("social_code")
-        if code:
-            self.body.add(app.label(f"我的好友 ID：{code}　把它給朋友，就能互加好友", 11,
+        if app.account.signed_in:
+            self.body.add(app.label(f"我的帳號：{app.account.name}　朋友輸入這個名稱就能加你", 11,
                                     color=t["sub"], margin=(4, 4, 0, 4)))
         if self.adding:
-            self.code_input = toga.TextInput(placeholder="輸入朋友的 6 位數好友 ID",
+            self.code_input = toga.TextInput(placeholder="輸入朋友的帳號名稱",
                                              style=app.input_style(flex=1))
             row = toga.Box(children=[
                 self.code_input,
@@ -305,11 +319,11 @@ class FriendsPage:
                 toga.Button("取消", on_press=lambda w: self.toggle_message()),
             ], style=Pack(direction=ROW, gap=8, background_color=t["bg"])))
         for friend in self.friends:
-            bars.add(FriendBar(t, friend.get("name") or friend.get("code", ""),
+            bars.add(FriendBar(t, friend.get("name") or friend.get("username", ""),
                                friend.get("message", ""), friend.get("milk", 0)).canvas)
         self.body.add(bars)
         if self.loaded_at is not None and not self.friends and not self.error:
-            self.body.add(app.label("還沒有好友。按右上角的 ＋，輸入朋友的好友 ID 加好友。", 11,
+            self.body.add(app.label("還沒有好友。按右上角的 ＋，輸入朋友的帳號名稱加好友。", 11,
                                     color=t["sub"], align="center", margin_top=8))
 
     def toggle_adding(self):
@@ -354,7 +368,7 @@ class FriendsPage:
         """[(key, name, colour, avatar)]: me first, then friends."""
         out = [("me", "我", PERSON_COLORS[0], self.app.avatar_image())]
         for i, friend in enumerate(self.friends):
-            out.append((friend["id"], friend.get("name") or friend.get("code", ""),
+            out.append((friend["id"], friend.get("name") or friend.get("username", ""),
                         PERSON_COLORS[(i + 1) % len(PERSON_COLORS)], None))
         return out
 
@@ -497,13 +511,17 @@ class FriendsPage:
         return await asyncio.get_running_loop().run_in_executor(None, lambda: func(*args, **kwargs))
 
     async def ensure_identity(self):
-        """This device's profile (made on first use). LOGIN: replace with the signed-in user."""
+        """The signed-in account's id (its profile is made on first use)."""
         app = self.app
+        account = app.account
+        if not account.signed_in:
+            raise social.SocialError("登入後才能加好友、看好友的行程。")
         s = app.store.settings
-        user_id, code, changed = await self.run(social.ensure_profile, s,
-                                                s.get("user_name") or "")
-        if changed:
-            s["social_id"], s["social_code"] = user_id, code
+        user_id = account.session["user_id"]
+        if s.get("profile_for") != user_id:
+            await self.run(social.ensure_profile, user_id, account.session.get("email"),
+                           s.get("user_name") or "")
+            s["profile_for"] = user_id
             app.store.save()
         return user_id
 
@@ -518,6 +536,9 @@ class FriendsPage:
         if not social.configured():
             self.error = "還沒設定 Supabase，好友功能暫時不能用。"
             self.refresh()
+            return
+        if not self.app.account.signed_in:
+            self.refresh()  # shows 「登入」 instead
             return
         self.loading = True
         try:
@@ -537,7 +558,7 @@ class FriendsPage:
 
     async def push_schedule(self, force=False):
         """Upload my name and schedule for friends to see (skipped if unchanged)."""
-        if not social.configured():
+        if not social.configured() or not self.app.account.signed_in:
             return
         app = self.app
         s = app.store.settings
