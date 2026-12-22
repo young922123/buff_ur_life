@@ -462,11 +462,29 @@ class Drawn:
             self.on_press(self)
 
     def redraw(self):
-        w, h = self.size
-        self.p.clear()
-        if w > 0 and h > 0:
-            self.p.rect(0, 0, w, h, self.t["bg"])
-            self.paint(self.p, w, h)
+        """Paint again at the current size.
+
+        paint() may change the canvas's height (a card growing for a long title). Where
+        that resizes the canvas at once (macOS), redraw() comes back in the middle of
+        that paint: mixing the two drew the text twice. So it only leaves a note, and
+        the paint is redone from the start when the first one is through.
+        """
+        if getattr(self, "_painting", False):
+            self._paint_again = True
+            return
+        self._painting = True
+        try:
+            for _ in range(3):  # (settles after one repeat; never loops for good)
+                self._paint_again = False
+                w, h = self.size
+                self.p.clear()
+                if w > 0 and h > 0:
+                    self.p.rect(0, 0, w, h, self.t["bg"])
+                    self.paint(self.p, w, h)
+                if not self._paint_again:
+                    break
+        finally:
+            self._painting = False
         self.canvas.redraw()
 
     def paint(self, p, w, h):

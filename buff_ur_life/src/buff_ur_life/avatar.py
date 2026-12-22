@@ -8,12 +8,18 @@ in the account's profile (base64 PNG), where friends see it and other devices ge
 
 import base64
 import io
+import sys
 
 SIZE = 192  # px: the stored icon (shown at most ~130 px)
 
 
 def round_icon(data):
-    """Picture bytes (any format) -> PNG bytes of the round SIZE x SIZE icon."""
+    """Picture bytes (any format) -> PNG bytes of the round SIZE x SIZE icon.
+    (iOS: `data` is the UIImage its photo chooser gave.)"""
+    if sys.platform == "ios":
+        from . import ios
+
+        return ios.round_icon(data, SIZE)
     try:
         from PIL import Image, ImageDraw, ImageOps
     except ImportError:  # Android: no Pillow build there; Android's own Bitmap does it
@@ -111,14 +117,18 @@ def image_from_text(text):
 async def pick_picture(app):
     """Let the user choose a picture; its bytes, or None if they cancelled.
 
-    Desktop: a file dialog. Android: the system picture chooser (toga has no file
-    dialog there).
+    Desktop: a file dialog. Android, iOS: the system picture chooser (toga has no
+    file dialog there).
     """
     import toga
 
     android = getattr(app._impl, "start_activity", None)
     if android is not None and type(app._impl).__module__.startswith("toga_android"):
         return await _pick_android(app)
+    if sys.platform == "ios":
+        from . import ios
+
+        return await ios.pick_picture(app)
     chosen = await app.main_window.dialog(toga.OpenFileDialog(
         "選一張大頭貼", file_types=["png", "jpg", "jpeg", "gif", "bmp", "webp"]))
     if not chosen:

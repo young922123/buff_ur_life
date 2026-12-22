@@ -1,4 +1,6 @@
-"""Phone notifications for the daily reminder (Android).
+"""Phone notifications for the daily reminder.
+
+iOS: see ios_notify.py. Android:
 
 The notification itself is posted by android/java/com/buff_ur_life/ReminderReceiver.java,
 woken by an alarm at the reminder time, so it comes even when the app is closed. This
@@ -6,12 +8,14 @@ module hands it what it needs through SharedPreferences ("buff_reminder"): on/of
 time, the title, and the text for each of the next days (today's items, written by the
 app whenever the tasks change), then asks it to (re)schedule the alarm.
 
-Everything here is a no-op off Android (desktop keeps the in-app reminder dialog).
+Everything here is a no-op on computers (desktop keeps the in-app reminder dialog).
 """
 
+import sys
 from datetime import date, timedelta
 
 DAYS_AHEAD = 14  # reminder texts written in advance (refreshed whenever tasks change)
+IOS = sys.platform == "ios"
 PERMISSION = "android.permission.POST_NOTIFICATIONS"
 
 
@@ -26,7 +30,7 @@ def _android():
 
 
 def supported():
-    return _android() is not None
+    return IOS or _android() is not None
 
 
 def update(settings, bodies, title):
@@ -34,6 +38,11 @@ def update(settings, bodies, title):
 
     bodies: {date: text} for the coming days.
     """
+    if IOS:
+        from . import ios_notify
+
+        ios_notify.update(settings, bodies, title)
+        return
     activity = _android()
     if activity is None:
         return
@@ -53,6 +62,13 @@ def update(settings, bodies, title):
         edit.putString(f"body_{day.isoformat()}", text)
     edit.commit()
     ReminderReceiver.schedule(context)
+
+
+async def allowed():
+    """iOS: may we notify? (Asks the user if they haven't been asked yet.)"""
+    from . import ios_notify
+
+    return await ios_notify.allowed()
 
 
 def has_permission():
@@ -80,6 +96,11 @@ def ask_permission():
 
 def test():
     """Post the reminder right now (settings page button)."""
+    if IOS:
+        from . import ios_notify
+
+        ios_notify.test()
+        return
     activity = _android()
     if activity is None:
         return

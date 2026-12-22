@@ -71,12 +71,31 @@ class AndroidPetOverlay:
         if pet_name == self.pet_name:
             return
         if pet_name not in self.loaded:
-            self.loaded[pet_name] = load_pet_frames(pet_name, _load, _mirrored)
+            self.loaded[pet_name] = load_pet_frames(pet_name, self._load, self._mirror)
         self.pet_name = pet_name
         self.frames, self.roll, self.info = self.loaded[pet_name]
         self.frame = 0
         if not self.transforming:
             self._place_rest()
+
+    # ---- the native calls the shared logic below needs (macos.MacPetOverlay has its own)
+
+    _load = staticmethod(_load)
+    _mirror = staticmethod(_mirrored)
+
+    @staticmethod
+    def _show(view, shown):
+        from android.view import View
+
+        view.setVisibility(View.VISIBLE if shown else View.INVISIBLE)
+
+    @staticmethod
+    def _set_image(view, img):
+        view.setImageBitmap(img)
+
+    @staticmethod
+    def _image_size(img):
+        return img.getWidth(), img.getHeight()
 
     def _scale(self, value):
         return self.anchor._impl.scale_in(value) if self.anchor is not None else value
@@ -193,8 +212,9 @@ class AndroidPetOverlay:
         """Where a hop frame is drawn inside the rest box (as on Windows)."""
         x, y, w, h = box or self._rest_box()
         ih = h - self._scale(8)
-        iw = min(w, ih * img.getWidth() / img.getHeight())
-        ih = iw * img.getHeight() / img.getWidth()
+        img_w, img_h = self._image_size(img)
+        iw = min(w, ih * img_w / img_h)
+        ih = iw * img_h / img_w
         return x + (w - iw) / 2, y + h - self._scale(6) - ih, iw, ih
 
     @staticmethod
@@ -216,7 +236,7 @@ class AndroidPetOverlay:
         img = frames[self.frame % len(frames)]
         box = self._rest_box()
         x, y, w, h = self._image_rect(img, box)
-        self.views[2].setImageBitmap(img)
+        self._set_image(self.views[2], img)
         self._put(self.views[2], (x, y, w, h))
         sw, sh = w * 0.6, self._scale(7)
         self._put(self.views[1], (box[0] + (box[2] - sw) / 2,
@@ -226,11 +246,8 @@ class AndroidPetOverlay:
         self.shown = shown
         if self.views is None:
             return
-        from android.view import View
-
-        state = View.VISIBLE if shown else View.INVISIBLE
-        self.views[1].setVisibility(state)
-        self.views[2].setVisibility(state)
+        self._show(self.views[1], shown)
+        self._show(self.views[2], shown)
 
     # ---------------------------------------------------------------- page changes
 
@@ -261,10 +278,8 @@ class AndroidPetOverlay:
     def _end_transform(self):
         if not self.transforming:
             return
-        from android.view import View
-
         self.transforming = False
-        self.views[3].setVisibility(View.INVISIBLE)
+        self._show(self.views[3], False)
         self._place_rest()
 
     def _home_rect(self, shift_px):
@@ -293,8 +308,6 @@ class AndroidPetOverlay:
         return x - l * fw, y - t * fh, fw, fh
 
     async def _transform(self, out, shift_px):
-        from android.view import View
-
         roll_view = self.views[3]
         facing = "right" if out else self.facing
         if out:
@@ -307,11 +320,11 @@ class AndroidPetOverlay:
             a, b = self._frame_rect(n - 1, corner, facing), self._frame_rect(0, home, "right")
         self.transforming = True
         self.pet_view.set_pet_hidden(True)
-        self.views[1].setVisibility(View.INVISIBLE)  # the sitting cat and its shadow
-        self.views[2].setVisibility(View.INVISIBLE)
-        roll_view.setImageBitmap(self.roll[facing][0 if out else n - 1])
+        self._show(self.views[1], False)  # the sitting cat and its shadow
+        self._show(self.views[2], False)
+        self._set_image(roll_view, self.roll[facing][0 if out else n - 1])
         self._put(roll_view, a)
-        roll_view.setVisibility(View.VISIBLE)
+        self._show(roll_view, True)
         loop = asyncio.get_running_loop()
         total = n * self.TRANSFORM_FRAME
         elapsed, last, shown = 0.0, loop.time(), None
@@ -323,7 +336,7 @@ class AndroidPetOverlay:
                 if not out and facing == "left":  # unmirror the last frames (see Windows)
                     art = "left" if index >= self.UNMIRROR_AT else "right"
                 if (art, index) != shown:
-                    roll_view.setImageBitmap(self.roll[art][index])
+                    self._set_image(roll_view, self.roll[art][index])
                     shown = (art, index)
                 e = (1 - math.cos(math.pi * k)) / 2
                 self._put(roll_view, [p + (q - p) * e for p, q in zip(a, b)])

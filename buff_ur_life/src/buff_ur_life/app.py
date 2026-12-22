@@ -17,7 +17,7 @@ from pathlib import Path
 import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
-from . import android_pet, assets, avatar, notify, pet, pet_overlay, social
+from . import android_pet, assets, avatar, ios, macos, notify, pet, pet_overlay, social
 from .batching import batch_layout, batched, frozen_window, set_widths_with_one_layout
 from .account import Account
 from .friends import FriendsPage
@@ -156,6 +156,7 @@ class BuffUrLife(toga.App):
         self.reminded = None
 
         self.main_window = toga.MainWindow(title="輕日常", size=(430, 820))
+        macos.slim_scroll_bars(self)
         if self.SPLASH_TIME <= 0:  # (tests) no loading screen: build right away
             self.build_ui()
             self.main_window.show()
@@ -180,6 +181,8 @@ class BuffUrLife(toga.App):
     def finish_startup(self):
         if self.floating_pet():
             self.desk_pet.start(shown=self.page != HOME)
+        if ios.supported(self):
+            ios.watch_keyboard(self)
         self.loop.create_task(self.reminder_loop())
         self.loop.call_later(1.0, self.update_notifications)
         if self.account.signed_in:
@@ -251,6 +254,7 @@ class BuffUrLife(toga.App):
         if getattr(self, "login", None) is not None:
             return
         self.login = LoginScreen(self, self.close_login, mode)
+        self.match_theme(white=True)  # (these screens are white)
         self._login_dragger, Drawn.page_dragger = Drawn.page_dragger, None
         if self.floating_pet():
             self.desk_pet.set_shown(False)
@@ -259,6 +263,7 @@ class BuffUrLife(toga.App):
 
     def close_login(self, signed_in):
         self.login = None
+        self.match_theme()
         Drawn.page_dragger = getattr(self, "_login_dragger", None)
         with frozen_window(self.main_window):
             if signed_in:  # the data may be the account's now: rebuild everything
@@ -286,6 +291,12 @@ class BuffUrLife(toga.App):
 
     # ------------------------------------------------------------ helpers
 
+    def match_theme(self, white=False):
+        """macOS / iOS: native controls in the theme's look (white: the login screens)."""
+        dark = not white and self.t.get("dark")
+        macos.match_appearance(self.main_window, dark)
+        ios.match_theme(self.main_window, dark, "#FFFFFF" if white else self.t["bg"])
+
     def make_android_pet(self):
         """Create the floating Android cat; False (use the pet row instead) if that fails."""
         try:
@@ -296,7 +307,8 @@ class BuffUrLife(toga.App):
             return False
 
     def floating_pet(self):
-        """Is the bottom cat floating over the pages (Windows / Android) rather than a row?"""
+        """Is the bottom cat floating over the pages rather than in a row? (MacPetOverlay
+        is an AndroidPetOverlay with macOS's native calls.)"""
         return isinstance(getattr(self, "desk_pet", None),
                           (pet_overlay.PetOverlay, android_pet.AndroidPetOverlay))
 
@@ -397,6 +409,7 @@ class BuffUrLife(toga.App):
             if view is not None:
                 view.setVerticalScrollBarEnabled(False)
                 view.setHorizontalScrollBarEnabled(False)
+        ios.tune_scroll(scroll)
 
     CAT_ROOM = 110  # px of blank space under each page for the floating cat to sit in
 
@@ -404,7 +417,8 @@ class BuffUrLife(toga.App):
         """`page` with blank space at the bottom, so the floating cat (which stands on the
         nav bar, over the page) never covers the last items: they can scroll up above it.
         Not on the home page (no cat there) or where the cat has its own row."""
-        if index == HOME or not (pet_overlay.supported(self) or android_pet.supported(self)):
+        if index == HOME or not (pet_overlay.supported(self) or android_pet.supported(self)
+                                 or macos.supported(self) or ios.supported(self)):
             return page
         return toga.Box(children=[page, toga.Box(style=Pack(height=self.CAT_ROOM,
                                                             background_color=self.t["bg"]))],
@@ -434,6 +448,7 @@ class BuffUrLife(toga.App):
         if pet_view is not None:
             pet_view.stop_animation()
         self.t = themes.get(self.store.settings["theme"])
+        self.match_theme()
         self.status_labels = []
         self.ai_progress_views = []  # the AI progress cards (新增 page, 週計劃)
         self._wrapped = {}  # labels to re-wrap when the page width changes
@@ -484,6 +499,13 @@ class BuffUrLife(toga.App):
             self.desk_pet.set_theme(self.t)
         elif android_pet.supported(self) and self.make_android_pet():
             pass  # Android: native views on top of the layout
+        elif macos.supported(self) or ios.supported(self):  # the same, as image views
+            if self.floating_pet():
+                self.desk_pet.stop_transform()
+                self.desk_pet.set_theme(self.t)
+            else:
+                overlay = ios.IosPetOverlay if ios.supported(self) else macos.MacPetOverlay
+                self.desk_pet = overlay(self, self.t)
         else:
             self.desk_pet = DesktopPet(self.t, pet_name=self.store.settings["pet"])
             rows.insert(1, toga.Box(children=[self.desk_pet.canvas],
@@ -602,6 +624,9 @@ class BuffUrLife(toga.App):
         column (fixed at its width) would stop the window from getting narrower again,
         e.g. back from maximized. Keep the minimum at MIN_WIDTH instead; the column
         follows the window in fit_pages."""
+        if macos.supported(self):
+            macos.let_window_shrink(self.main_window, self.MIN_WIDTH)
+            return
         impl = self.main_window._impl
         container = getattr(impl, "container", None)
         native = getattr(impl, "native", None)
@@ -647,6 +672,8 @@ class BuffUrLife(toga.App):
             force = True
         if force:
             self.stop_slide()
+        if self.floating_pet() and hasattr(self.desk_pet, "replace"):  # macOS, iOS
+            self.desk_pet.replace()  # the nav bar may have moved
 
     def show_page(self, index, animate=True):
         if index == ADD and self.page != ADD and not self.editing_in(ADD):
@@ -763,11 +790,17 @@ class BuffUrLife(toga.App):
             Drawn.page_dragger = PageDragger(self, lambda: impl.scale_out(Cursor.Position.X))
             return move
 
+        if macos.supported(self):  # the mouse and the trackpad both move the pages
+            return macos.install_paging(self, PageDragger)
+
         # Other platforms: the pager is a real horizontal scroll area a finger can drag.
         # Android gets proper paging from its touch events; elsewhere, snap to a page once
         # scrolling settles.
         self.free_scroll = True
         Drawn.page_dragger = None
+        if ios.supported(self):
+            self.pager.on_scroll = self.on_pager_drift
+            return ios.install_paging(self)
         if self.install_touch_paging():
             self.pager.on_scroll = self.on_pager_drift
         else:
@@ -918,6 +951,9 @@ class BuffUrLife(toga.App):
     def hide_keyboard(self):
         """Android: close the on-screen keyboard and drop the text focus, so Android
         doesn't move it to (and scroll over to) a text box on another page."""
+        if ios.supported(self):
+            ios.hide_keyboard(self)
+            return
         try:
             import toga as _toga
             from android.content import Context
@@ -1223,6 +1259,7 @@ class BuffUrLife(toga.App):
         self.dump_input = toga.MultilineTextInput(
             placeholder=DUMP_PLACEHOLDER, style=self.input_style(height=200)
         )
+        ios.show_whole_placeholder(self.dump_input, self.text_room())
         go = Pill(self.t, "AI 整理並排程 ✨", height=50, size=15, width=240,
                   bg=self.t["accent"], fg=self.t["accent_text"],
                   on_press=lambda w: asyncio.ensure_future(self.on_dump()))
@@ -1589,6 +1626,8 @@ class BuffUrLife(toga.App):
                 return
             except Exception:
                 pass
+        elif macos.supported(self) and macos.start_dictation():
+            return
         await self.main_window.dialog(toga.InfoDialog(
             "語音輸入",
             "點一下輸入框，再按鍵盤上的麥克風（手機）\n或 Win+H（Windows）、按兩下 Fn（Mac）就能用說的。",
@@ -1633,6 +1672,9 @@ class BuffUrLife(toga.App):
         self.ed_shared = toga.Switch("讓好友看到這個行程（固定行程才會分享；任務不會）",
                                      value=task.shared,
                                      style=Pack(color=t["heading"], background_color=t["bg"]))
+
+        ios.fit_inputs(t, self.ed_shared, "讓好友看到（只分享固定行程）",
+                       self.ed_kind, self.ed_priority, self.ed_minutes)
 
         def row(*children):
             return toga.Box(children=list(children),
@@ -2034,7 +2076,10 @@ class BuffUrLife(toga.App):
             self.debounce("social", 3.0, self.friends_page.schedule_push)
         if key in ("remind_on", "remind_time", "pet_name"):
             if key == "remind_on" and value:
-                notify.ask_permission()  # Android 13+: "allow notifications?"
+                if notify.IOS:
+                    asyncio.ensure_future(self.ios_notifications_allowed())
+                else:
+                    notify.ask_permission()  # Android 13+: "allow notifications?"
             self.update_notifications()
 
     def _set_setting(self, key, value):
@@ -2115,6 +2160,8 @@ class BuffUrLife(toga.App):
         if getattr(self, "_avatar", None) is not None:
             return self._avatar
         path = self.store.settings.get("avatar") or ""
+        if path and not Path(path).exists():  # iOS moves the app's folder at every update
+            path = Path(self.paths.data) / Path(path).name
         if path and Path(path).exists():
             try:
                 return toga.Image(src=Path(path).read_bytes())
@@ -2195,7 +2242,24 @@ class BuffUrLife(toga.App):
         except Exception:
             traceback.print_exc()
 
+    async def ios_notifications_allowed(self):
+        """iOS: ask to notify (once; later it's a switch in the phone's settings)."""
+        if await notify.allowed():
+            return True
+        self.show_setting_status("通知被關掉了：請到 iPhone 的「設定」→「通知」"
+                                 "→「buff_ur_life」打開", error=True)
+        return False
+
+    async def test_ios_notification(self):
+        if await self.ios_notifications_allowed():
+            notify.test()
+            self.show_setting_status("已送出測試通知 ✓")
+
     def on_test_notification(self):
+        if notify.IOS:
+            self.update_notifications()
+            asyncio.ensure_future(self.test_ios_notification())
+            return
         if not notify.has_permission():
             notify.ask_permission()
             self.show_setting_status("請先允許「輕日常」傳送通知，再按一次", error=True)
