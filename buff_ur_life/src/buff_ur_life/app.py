@@ -17,7 +17,7 @@ from pathlib import Path
 import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
-from . import android_pet, assets, avatar, ios, macos, notify, pet, pet_overlay, social
+from . import android_pet, android_widgets, assets, avatar, ios, macos, notify, pet, pet_overlay, social, windows_tray
 from .batching import batch_layout, batched, frozen_window, set_widths_with_one_layout
 from .account import Account
 from .friends import FriendsPage
@@ -29,7 +29,7 @@ from . import theme as themes
 from .ai import PlanError, apply_plan, make_plan
 from .calendar_view import DayBlock, MonthView
 from .models import PRIORITY_LABEL, Task
-from .scheduler import WEEKDAY_CN, fmt_day, fmt_header, items_on, subtitle
+from .scheduler import WEEKDAY_CN, due_between, fmt_day, fmt_header, items_on, subtitle
 from .settings_widgets import (
     AvatarView, ChoiceRow, CirclePicker, PetPicker, ToggleRow, ValueRow, draw_pet, draw_theme,
 )
@@ -136,8 +136,16 @@ class PageDragger:
 class BuffUrLife(toga.App):
     def startup(self):
         # BUFF_UR_LIFE_DATA lets you try the app with a separate data file
-        self.store = Store(os.environ.get("BUFF_UR_LIFE_DATA") or self.paths.data / "buff_ur_life.json")
+        data_path = os.environ.get("BUFF_UR_LIFE_DATA") or self.paths.data / "buff_ur_life.json"
+        self.tray = None  # Windows: the tray icon (made once the app is up)
+        if windows_tray.supported(self):
+            self.instance = windows_tray.SingleInstance(data_path)
+            if not self.instance.first:  # already running, maybe in the tray: show that one
+                self.instance.signal()
+                windows_tray.quit_second_copy()
+        self.store = Store(data_path)
         self.account = Account(self)  # 帳號: signing in, the cloud backup
+        self.take_widget_toggles(built=False)  # tasks checked off on the Android widget
         self.page = HOME
         self.schedule_tab = 0  # 0 = 週計劃, 1 = 月計劃
         self.mood_tab = 0  # 0 = 好情緒罐罐, 1 = 壞情緒廢紙簍
@@ -183,6 +191,12 @@ class BuffUrLife(toga.App):
             self.desk_pet.start(shown=self.page != HOME)
         if ios.supported(self):
             ios.watch_keyboard(self)
+        if android_widgets.supported():
+            self.main_window.on_show = lambda w, **kw: self.take_widget_toggles()
+            self.main_window.on_hide = lambda w, **kw: self.update_widgets()
+        if windows_tray.supported(self):
+            self.tray = windows_tray.Tray(self, self.on_tray_hide, self.on_tray_show)
+            self.loop.create_task(self.watch_second_copy())
         self.loop.create_task(self.reminder_loop())
         self.loop.call_later(1.0, self.update_notifications)
         if self.account.signed_in:
@@ -191,6 +205,63 @@ class BuffUrLife(toga.App):
             self.show_login()  # 登入 first; the tutorial follows it
         elif not self.store.settings.get("tutorial_done"):
             self.show_tutorial()  # first launch
+
+    # ------------------------------------------------------------ Android 桌面小工具
+
+    def take_widget_toggles(self, built=True):
+        """Take over the tasks checked off on the home-screen widget while we were away.
+        built: the pages exist (else this is the start, and they are built afterwards)."""
+        try:
+            toggles = android_widgets.take_toggles()
+        except Exception:
+            traceback.print_exc()
+            return
+        changed = [x for x in self.store.tasks
+                   if x.id in toggles and x.done != bool(toggles[x.id])]
+        for task in changed:
+            if built:
+                self.toggle_task(task)
+            else:
+                self.mark_task(task)
+        if changed and not built:
+            self.store.save()
+
+    def update_widgets(self):
+        self.take_widget_toggles()  # first, or our older data would undo them
+        try:
+            android_widgets.update(self.store.tasks, self.today, self.t)
+        except Exception:
+            traceback.print_exc()
+
+    # ------------------------------------------------------------ Windows 系統匣
+
+    def on_tray_hide(self):
+        """The window was closed: the app goes on in the tray (said once)."""
+        self._pet_was_shown = self.floating_pet() and self.desk_pet.shown
+        if self._pet_was_shown:
+            self.desk_pet.set_shown(False)  # its own little window: hide it too
+        if not self.store.settings.get("tray_hint_shown"):
+            self.store.settings["tray_hint_shown"] = True
+            self.store.save()
+            self.tray.notify("輕日常還在這裡", "關掉視窗後，提醒還是會準時通知你。\n"
+                                               "點右下角的圖示打開；按右鍵可以結束。")
+
+    def on_tray_show(self):
+        if getattr(self, "_pet_was_shown", False):
+            self._pet_was_shown = False
+            self.desk_pet.set_shown(True)
+            self.reanchor_pet()
+
+    async def watch_second_copy(self):
+        while True:
+            await asyncio.sleep(0.5)
+            if self.instance.signalled():
+                self.tray.show_window()
+
+    def on_exit(self):
+        if self.tray is not None:
+            self.tray.remove()
+        return True
 
     async def sync_at_start(self):
         """Signed in: back up what changed here, or take the account's newer backup."""
@@ -1105,7 +1176,8 @@ class BuffUrLife(toga.App):
     def on_home_toggle(self, task):
         self.toggle_task(task)
 
-    def toggle_task(self, task):
+    def mark_task(self, task):
+        """Check a task off (or un-check it): the data only."""
         task.done = not task.done
         if task.done:
             self.store.affection += 1
@@ -1117,6 +1189,9 @@ class BuffUrLife(toga.App):
                         "text": f"今天的任務全部完成！\n{pet.sound(self.species)}"
                                 f"～你超棒！",
                     }
+
+    def toggle_task(self, task):
+        self.mark_task(task)
         self.store.save()
         self.refresh_home(rebuild_cards=False)
         if self.schedule_tab == 0:
@@ -1977,6 +2052,13 @@ class BuffUrLife(toga.App):
                  ValueRow(t, "傳送測試通知", icon=None, center=True,
                           on_press=self.on_test_notification).canvas]
                 if notify.supported() else
+                [ToggleRow(t, "任務和行程時間到時通知我", s["notify_tasks"],
+                           lambda v: self.set_setting("notify_tasks", v)).canvas,
+                 self.label("會跳出 Windows 通知；關掉視窗後，輕日常會留在右下角的系統匣繼續提醒",
+                            10, color=t["sub"], margin_left=14),
+                 ValueRow(t, "傳送測試通知", icon=None, center=True,
+                          on_press=self.on_test_notification).canvas]
+                if windows_tray.supported(self) else
                 [self.label("（App 開著時會跳出提醒）", 10, color=t["sub"], margin_left=14)]
             ),
             heading("帳號"), *self.account_rows(),
@@ -2233,6 +2315,7 @@ class BuffUrLife(toga.App):
     def update_notifications(self):
         """Phone: hand the reminder time and the coming days' texts to the notification
         alarm (it fires even when the app is closed). Desktop: nothing to do."""
+        self.update_widgets()
         if not notify.supported():
             return
         try:
@@ -2256,6 +2339,10 @@ class BuffUrLife(toga.App):
             self.show_setting_status("已送出測試通知 ✓")
 
     def on_test_notification(self):
+        if self.tray is not None:
+            self.tray.notify(*self.daily_reminder(self.today))
+            self.show_setting_status("已送出測試通知 ✓")
+            return
         if notify.IOS:
             self.update_notifications()
             asyncio.ensure_future(self.test_ios_notification())
@@ -2268,9 +2355,50 @@ class BuffUrLife(toga.App):
         notify.test()
         self.show_setting_status("已送出測試通知，看看手機的通知欄 ✓")
 
+    def daily_reminder(self, day):
+        return (f"{self.store.settings['pet_name']} 提醒你 · 週{WEEKDAY_CN[day.weekday()]}",
+                self.reminder_body(day))
+
+    REMIND_LATE = timedelta(minutes=30)  # after sleep: older reminders are let go
+
+    def due_notifications(self, since, now):
+        """Windows: the notifications [(title, text)] for (since, now]."""
+        s, since = self.store.settings, max(since, now - self.REMIND_LATE)
+        out = []
+        due = due_between(self.store.tasks, since, now) if s["notify_tasks"] else []
+        if len(due) == 1:
+            t = due[0]
+            what = "行程時間到了" if t.kind == "fixed" else f"該開始了 · {t.minutes} 分鐘"
+            out.append((t.title, f"{t.time} {what}" + (f"\n{t.note}" if t.note else "")))
+        elif due:  # one notification: a second would replace the first
+            out.append((f"{len(due)} 件事的時間到了",
+                        "\n".join(f"{t.time} {t.title}" for t in due)))
+        if s["remind_on"]:
+            at = datetime.strptime(s["remind_time"], "%H:%M").time()
+            for day in {since.date(), now.date()}:
+                if since < datetime.combine(day, at) <= now:
+                    out.append(self.daily_reminder(day))
+        return out
+
+    async def windows_reminders(self):
+        since = datetime.now()
+        while True:
+            await asyncio.sleep(5)
+            now = datetime.now()
+            try:
+                for title, text in self.due_notifications(since, now):
+                    self.tray.notify(title, text)
+                    await asyncio.sleep(7)  # let one be seen before the next replaces it
+            except Exception:  # never let one bad reminder end the loop
+                traceback.print_exc()
+            since = now
+
     async def reminder_loop(self):
-        """Desktop: a reminder dialog at the set time while the app is open. (On the
-        phone the notification does this, even with the app closed.)"""
+        """Windows: notifications from the tray. Other desktops: a reminder dialog at the
+        set time while the app is open. (On the phone the notification does this, even
+        with the app closed.)"""
+        if self.tray is not None:
+            await self.windows_reminders()
         while True:
             await asyncio.sleep(20)
             if notify.supported():
@@ -2282,10 +2410,7 @@ class BuffUrLife(toga.App):
             if self.reminded == now.date():
                 continue
             self.reminded = now.date()
-            await self.main_window.dialog(toga.InfoDialog(
-                f"{self.store.settings['pet_name']} 提醒你 · 週{WEEKDAY_CN[now.weekday()]}",
-                self.reminder_body(now.date()),
-            ))
+            await self.main_window.dialog(toga.InfoDialog(*self.daily_reminder(now.date())))
 
 
 def main():

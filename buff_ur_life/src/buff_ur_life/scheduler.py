@@ -1,6 +1,6 @@
 """日期 / 時間的小工具。真正的排程交給 Claude（見 ai.py）。"""
 
-from datetime import date
+from datetime import date, datetime, timedelta
 
 WEEKDAY_CN = "一二三四五六日"
 
@@ -39,6 +39,21 @@ def items_on(tasks, d):
         if (t.kind == "fixed" and occurs_on(t, d)) or (t.kind == "flex" and t.day == iso)
     ]
     return sorted(found, key=lambda t: (t.time is None, t.time or "", t.kind != "fixed"))
+
+
+def due_between(tasks, since, now):
+    """Today's to-dos and events whose time came after `since`, up to and including `now`
+    (datetimes) -- so nothing is missed between two looks, or told twice."""
+    due, day = [], since.date()
+    while day <= now.date():
+        for t in items_on(tasks, day):
+            if not t.time or (t.done and t.kind != "fixed"):
+                continue
+            when = datetime.combine(day, datetime.strptime(t.time, "%H:%M").time())
+            if since < when <= now:
+                due.append(t)
+        day += timedelta(days=1)
+    return due
 
 
 def subtitle(task, today=None):

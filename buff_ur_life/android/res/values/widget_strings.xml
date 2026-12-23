@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_app">輕日常</string>
+    <string name="widget_tasks">今日任務</string>
+    <string name="widget_tasks_about">今天的任務，點一下就完成</string>
+    <string name="widget_schedule">行程</string>
+    <string name="widget_schedule_about">今天和接下來一週的行程</string>
+    <!-- The examples in the launcher's widget list. -->
+    <string name="widget_example_title_tasks">今日任務  1/3</string>
+    <string name="widget_example_read">閱讀 20 分鐘</string>
+    <string name="widget_example_read_at">09:00</string>
+    <string name="widget_example_home">寫作業</string>
+    <string name="widget_example_home_at">14:00</string>
+    <string name="widget_example_walk">散步</string>
+    <string name="widget_example_walk_at">18:30</string>
+    <string name="widget_example_today">今天</string>
+    <string name="widget_example_tomorrow">明天</string>
+    <string name="widget_example_class">上課</string>
+    <string name="widget_example_class_at">10:00</string>
+    <string name="widget_example_friend">和朋友吃飯</string>
+    <string name="widget_example_friend_at">18:00</string>
+</resources>

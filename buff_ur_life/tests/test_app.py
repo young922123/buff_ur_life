@@ -288,3 +288,66 @@ def test_only_shared_fixed_events_go_to_friends():
     # an old data file without the field still shares its events
     old = Task.from_dict({"title": "上機考", "kind": "fixed", "day": "2026-11-08"})
     assert old.shared and [i["t"] for i in schedule_for_sharing([old], TODAY)] == ["上機考"]
+
+
+def _reminder_app(tasks, **settings):
+    app = BuffUrLife.__new__(BuffUrLife)
+    app.store = SimpleNamespace(settings=dict(DEFAULT_SETTINGS, **settings), tasks=tasks)
+    return app
+
+
+def test_windows_reminders_come_once_and_survive_sleep():
+    tasks = [
+        Task("寫報告", day="2026-11-06", time="14:00"),
+        Task("做完了", day="2026-11-06", time="14:00", done=True),
+        Task("離散課", kind="fixed", day="2026-10-30", time="14:00", weekly=True),
+        Task("沒有時間", day="2026-11-06"),
+        Task("跨夜", day="2026-11-07", time="00:05"),
+    ]
+    app = _reminder_app(tasks, remind_on=True, remind_time="21:00")
+    at = lambda *hm, day=6: datetime(2026, 11, day, *hm)
+
+    (title, text), = app.due_notifications(at(13, 59, 58), at(14, 0, 3))
+    assert title == "2 件事的時間到了" and "寫報告" in text and "離散課" in text
+    assert "做完了" not in text
+    assert app.due_notifications(at(14, 0, 3), at(14, 0, 8)) == []  # not twice
+    # the computer slept: 20 minutes late still counts, hours late doesn't
+    assert len(app.due_notifications(at(13, 0), at(14, 20))) == 1
+    assert app.due_notifications(at(13, 0), at(17, 0)) == []
+    # past midnight, and the daily reminder
+    assert app.due_notifications(at(23, 58), at(0, 6, day=7))[0][0] == "跨夜"
+    assert "提醒你" in app.due_notifications(at(20, 59, 58), at(21, 0, 2))[0][0]
+
+
+def test_windows_reminder_switches():
+    tasks = [Task("寫報告", day="2026-11-06", time="21:00")]
+    span = datetime(2026, 11, 6, 20, 59), datetime(2026, 11, 6, 21, 0)
+    assert _reminder_app(tasks, notify_tasks=False).due_notifications(*span) == []
+    assert len(_reminder_app(tasks).due_notifications(*span)) == 1
+    assert len(_reminder_app(tasks, remind_on=True).due_notifications(*span)) == 2
+
+
+def test_android_widget_data_and_toggles(monkeypatch):
+    from buff_ur_life import android_widgets, theme
+
+    tasks = [
+        Task("寫報告", id="a", day=TODAY.isoformat(), time="14:00", minutes=60, priority="high"),
+        Task("洗衣服", id="b", day=TODAY.isoformat(), done=True),
+        Task("還沒排", id="c"),
+        Task("離散課", id="w", kind="fixed", day=TODAY.isoformat(), time="10:00", weekly=True),
+    ]
+    data = android_widgets.widget_data(tasks, TODAY, theme.get("草木絮語"))
+    assert [(x["title"], x["done"], x["sub"]) for x in data["tasks"]] == [
+        ("寫報告", False, "14:00 · 60 分鐘"), ("洗衣服", True, "30 分鐘")]
+    assert len(data["events"]) == 2  # this week's and next week's class
+    assert all(-(2 ** 31) <= x["dot"] < 0 for x in data["tasks"])  # an opaque Java colour int
+
+    # checked off on the widget: a done, b un-done; "gone" was deleted meanwhile
+    monkeypatch.setattr(android_widgets, "take_toggles",
+                        lambda: {"a": True, "b": False, "gone": True})
+    saves = []
+    app = BuffUrLife.__new__(BuffUrLife)
+    app.store = SimpleNamespace(settings=dict(DEFAULT_SETTINGS), tasks=tasks, affection=0,
+                                pet_message={}, save=lambda: saves.append(1))
+    app.take_widget_toggles(built=False)
+    assert (tasks[0].done, tasks[1].done, app.store.affection, len(saves)) == (True, False, 1, 1)

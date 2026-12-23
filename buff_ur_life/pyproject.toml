@@ -183,9 +183,12 @@ build_gradle_dependencies = [
 
 # Daily reminder notifications: android/java/com/buff_ur_life/ReminderReceiver.java (posted
 # by an alarm, so they come even when the app is closed; notify.py sets them up).
+# Home-screen widgets (今日任務, 行程): *Widget*.java there and android/res; the app gives
+# them their data (android_widgets.py).
 # These go into the generated project at `briefcase create android`.
 build_gradle_extra_content = """
 android.sourceSets.main.java.srcDirs += [new File(projectDir, "../../../../../android/java")]
+android.sourceSets.main.res.srcDirs += [new File(projectDir, "../../../../../android/res")]
 """
 android_manifest_extra_content = """
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -199,6 +202,24 @@ android_manifest_application_extra_content = """
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <receiver android:name="com.buff_ur_life.TaskWidget" android:exported="false"
+            android:label="@string/widget_tasks">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/task_widget" />
+        </receiver>
+        <receiver android:name="com.buff_ur_life.ScheduleWidget" android:exported="false"
+            android:label="@string/widget_schedule">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/schedule_widget" />
+        </receiver>
+        <service android:name="com.buff_ur_life.WidgetListService" android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
 """
 
 # Web deployments

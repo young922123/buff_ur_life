@@ -79,6 +79,10 @@ public class ReminderReceiver extends BroadcastReceiver {
         String title = prefs.getString("title", "輕日常");
         String body = prefs.getString("body_" + today,
                 prefs.getString("body_default", "打開輕日常看看今天的任務吧"));
+        WidgetData widgets = new WidgetData(context);
+        if (widgets.hasToggles()) {  // tasks were checked off on the widget since then
+            body = widgets.reminderBody();
+        }
 
         NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);

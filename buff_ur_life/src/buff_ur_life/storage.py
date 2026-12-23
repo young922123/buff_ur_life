@@ -16,6 +16,7 @@ DEFAULT_SETTINGS = {
     "day_end": 22,
     "remind_on": False,
     "remind_time": "21:00",
+    "notify_tasks": True,  # Windows: a notification when a task / event's time comes
     "tutorial_done": False,  # the 使用教學 has been seen (shown on first launch)
     "theme": DEFAULT_THEME,
     "api_key": "",  # 留空 = 用環境變數 ANTHROPIC_API_KEY
@@ -28,7 +29,7 @@ DEFAULT_SETTINGS = {
 
 # Settings that stay on this device: never in the cloud backup, kept when one is restored.
 LOCAL_ONLY = ("api_key", "avatar", "auth", "login_skipped", "data_owner", "cloud_dirty",
-              "tutorial_done", "profile_for")
+              "tutorial_done", "profile_for", "tray_hint_shown")
 
 
 class Store:
