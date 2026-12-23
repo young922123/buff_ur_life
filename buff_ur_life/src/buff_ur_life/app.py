@@ -36,7 +36,8 @@ from .settings_widgets import (
 from .storage import Store
 from .widgets import (
     AIProgress, ArrowHeader, Drawn, Heading, NavBar, PetView, Pill, RoundButton, DesktopPet, Segmented,
-    IconCircle, Painter, SplashScreen, TaskCard, font, pause_warming, reserve_scrollbar, warm_up,
+    IconCircle, Painter, SplashScreen, TaskCard, font, pause_warming, repaint_stale,
+    reserve_scrollbar, warm_up,
 )
 
 HOME, SCHEDULE, ADD, MOOD, FRIENDS = range(5)  # the pages; 設定 is its own screen (⚙ on 主頁)
@@ -289,7 +290,7 @@ class BuffUrLife(toga.App):
             self.desk_pet.set_shown(self.page != HOME)
         self.loop.call_soon(lambda: (self.fit_pages(force=True),
                                      self.show_page(self.page, animate=False),
-                                     self.reanchor_pet()))
+                                     self.reanchor_pet(), self.repaint_pages()))
 
     async def check_gifts(self):
         """TEMP receiving (the real design comes later): each gift you haven't seen
@@ -348,7 +349,7 @@ class BuffUrLife(toga.App):
             self.desk_pet.set_shown(self.page != HOME)
         self.loop.call_soon(lambda: (self.fit_pages(force=True),
                                      self.show_page(self.page, animate=False),
-                                     self.reanchor_pet()))
+                                     self.reanchor_pet(), self.repaint_pages()))
         if not self.store.settings.get("tutorial_done"):
             self.loop.call_soon(self.show_tutorial)
 
@@ -607,6 +608,7 @@ class BuffUrLife(toga.App):
         if getattr(self, "settings_open", False):  # rebuilt from the settings (new theme)
             self.settings_open = False
             self.open_settings(scroll_top=False)
+            self._pages_drawn_hidden = True  # repaint them when the settings close
 
     @property
     def scroll(self):
@@ -652,6 +654,7 @@ class BuffUrLife(toga.App):
             self.settings_column.style.width = width
         with frozen_window(self.main_window):
             self.main_window.content = self.settings_screen
+            repaint_stale(self.settings_screen)
             if scroll_top:
                 self.settings_scroll.vertical_position = 0
 
@@ -664,9 +667,23 @@ class BuffUrLife(toga.App):
             self.main_window.content = self.root_box
             self.fit_pages(force=True)
             self.show_page(self.page, animate=False)
+            # (pages rebuilt behind the settings -- a new pet or theme -- were drawn while
+            # hidden: without this they showed squeezed into the top-left corner)
+            force = getattr(self, "_pages_drawn_hidden", False)
+            self.repaint_pages(force)
+        self.loop.call_soon(self.repaint_pages, force)  # (again once the layout has settled)
         if self.floating_pet():
             self.desk_pet.set_shown(self.page != HOME)
             self.loop.call_soon(self.reanchor_pet)
+
+    def repaint_pages(self, force=None):
+        """Redraw the pages' pictures that were drawn while the pages weren't shown."""
+        if getattr(self, "root_box", None) is None or self.main_window.content is not self.root_box:
+            return  # (still hidden: done when they're shown)
+        if force is None:
+            force = getattr(self, "_pages_drawn_hidden", False)
+        repaint_stale(self.root_box, force=force)
+        self._pages_drawn_hidden = False
 
     def reanchor_pet(self):
         """Put the floating cat back on the nav bar after the window's content was swapped
@@ -1062,7 +1079,7 @@ class BuffUrLife(toga.App):
             self.desk_pet.set_shown(self.page != HOME)
         self.loop.call_soon(lambda: (self.fit_pages(force=True),
                                      self.show_page(self.page, animate=False),
-                                     self.reanchor_pet()))
+                                     self.reanchor_pet(), self.repaint_pages()))
 
     # ------------------------------------------------------------ 換頁
 

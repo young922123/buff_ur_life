@@ -393,6 +393,7 @@ class Drawn:
             style=Pack(**style), on_resize=self._resize, on_press=self._press,
             on_drag=self._drag, on_release=self._release,
         )
+        self.canvas._drawn = self  # (for repaint_stale)
         self.p = Painter(self.canvas)
         self.size = (0, 0)
         self._down = None
@@ -489,6 +490,30 @@ class Drawn:
 
     def paint(self, p, w, h):
         raise NotImplementedError
+
+
+def repaint_stale(widget, force=False):
+    """Repaint the Drawn canvases under `widget` that were drawn while it was hidden.
+
+    Windows: while a box isn't in the window (the settings / tutorial / gift screens are
+    shown instead), Toga's canvases in it have no window and a DPI scale of 1. Pages
+    built and drawn then (rebuilt behind the settings for a new pet or theme) kept that
+    drawing once they were shown again -- half size, squeezed into the top-left corner --
+    as no resize event comes to redraw them. force: repaint all of them (the pages were
+    rebuilt while hidden); else only those whose size changed meanwhile.
+    """
+    stack = [widget]
+    while stack:
+        w = stack.pop()
+        drawn = getattr(w, "_drawn", None)
+        if drawn is not None:
+            size = (w.layout.content_width, w.layout.content_height)
+            if size[0] > 0 and size[1] > 0 and (force or size != drawn.size):
+                drawn.size = size
+                drawn.redraw()
+        stack.extend(getattr(w, "children", None) or [])
+        if isinstance(w, toga.ScrollContainer) and w.content is not None:
+            stack.append(w.content)
 
 
 class SplashScreen(Drawn):
@@ -927,13 +952,14 @@ def _align_image_visible_bounds(visible_bounds, target_bounds):
 
 
 class PetView(Drawn):
-    """主頁：寵物說的一句話（上面一行字）+ 寵物插畫。點寵物就是摸摸（on_pet），
+    """主頁：寵物說的一句話（寵物頭上的對話框）+ 寵物插畫。點寵物就是摸摸（on_pet），
     有 petted 動畫的寵物會播放它（設計稿 home.png、petted.GIF）。"""
 
-    TEXT_H = 46  # the line(s) of text above the pet
+    TEXT_H = 76  # the speech bubble above the pet (two lines and its tail)
+    BUBBLE_FONT, LINE_H, PAD_X, PAD_Y, TAIL = 13, 20, 14, 9, 12
 
     def __init__(self, t, pet_name, message, on_pet=None):
-        super().__init__(t, height=300)
+        super().__init__(t, height=330)
         self.pet_name, self.message = pet_name, message
         self.on_pet = on_pet
         self.petting = None  # frame of the petted animation being shown, else None
@@ -1057,14 +1083,42 @@ class PetView(Drawn):
                 self.animation_task = None
                 self.redraw()
 
+    def paint_bubble(self, p, w):
+        """The pet's line in a speech bubble above it, the tail pointing at its head."""
+        lines = p.wrap(self.message or "", min(w - 24, 330) - 2 * self.PAD_X,
+                       font(self.BUBBLE_FONT), 2)
+        lines = [line for line in lines if line]
+        if not lines:
+            return
+        t, f = self.t, font(self.BUBBLE_FONT)
+        dark = t.get("dark")
+        fill = t["card"] if dark else "#FFFFFF"
+        edge = t.get("card_border", t["line"])
+        bw = max(max(p.width(line, f) for line in lines) + 2 * self.PAD_X, 90)
+        bh = len(lines) * self.LINE_H + 2 * self.PAD_Y
+        vx, vy, vw, vh = self.pet_visible or (w * 0.3, self.TEXT_H, w * 0.4, 100)
+        head = vx + vw * 0.4  # (the pets' heads are a little left of their middle)
+        bx = min(max(head - bw / 2, 8), w - bw - 8)
+        by = max(4, self.TEXT_H - self.TAIL - 4 - bh)
+        bottom = by + bh
+        tail_x = min(max(head, bx + 22), bx + bw - 22)
+        tip = (tail_x - 4, bottom + self.TAIL)
+        base = [(tail_x - 9, bottom - 1), (tail_x + 7, bottom - 1)]
+        p.polygon([base[0], tip, base[1]], fill, stroke=edge, width=1.5)
+        p.rect(bx, by, bw, bh, fill, 16)
+        p.outline(bx, by, bw, bh, edge, 16, 1.5)
+        # (cover the outline where the tail joins the bubble)
+        p.polygon([(tail_x - 7.5, bottom - 3), (tail_x + 5.5, bottom - 3),
+                   (tail_x + 4.5, bottom + 1.5), (tail_x - 6.5, bottom + 1.5)], fill)
+        color = t["sub"] if not dark else t["title"]
+        top = by + self.PAD_Y + self.LINE_H / 2
+        for i, line in enumerate(lines):
+            p.text(line, bx + bw / 2, top + i * self.LINE_H, color, f, center=True)
+
     def paint(self, p, w, h):
         t = self.t
-        # the pet's line, left-aligned on top (design: home.png)
-        f = font(13)
-        tx = max(12, w * 0.1)
-        for i, line in enumerate(p.wrap(self.message or "", w - tx - 12, f, 2)):
-            p.text(line, tx, 14 + i * 20, t["sub"] if not t.get("dark") else t["title"], f)
-        # the pet, centred below
+        # the pet, centred below its speech bubble (painted last, once we know where
+        # the pet's head is)
         top = self.TEXT_H
         cat_h = h - top - 4
         cat_w = min(w * 0.8, cat_h * 1.15)
@@ -1121,6 +1175,7 @@ class PetView(Drawn):
                 size = min(size, vw * 0.3)
                 draw_fitted(p, upper_left, vx - size * 0.85, vy - size * 0.1, size, size)
                 draw_fitted(p, lower_right, vx + vw - size * 0.05, vy + vh * 0.5, size, size)
+        self.paint_bubble(p, w)
 
     def _paint_petted(self, p):
         """Frame self.petting of the playing clip, its pet lined up on the normal one."""

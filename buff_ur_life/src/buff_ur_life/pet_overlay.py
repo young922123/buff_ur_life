@@ -8,6 +8,11 @@ follows the main window when it moves or resizes, hides when it is minimized, ne
 takes focus. Between pages it plays the hop animation (the pet's hop/ folder: sit -> run
 -> sit; mirrored when going to the previous page) and rests sitting.
 
+The window always covers the main window's whole content area (all see-through but the
+cat) and the cat is drawn at its place inside it. It used to be cat-sized and was moved
+and resized on every frame of the roll -- and a see-through window shows its new area
+black until it has repainted, so black blocks flashed during the roll.
+
 It isn't shown on the home page (the big cat is there). Leaving the home page, the big
 cat rolls down into the corner: the roll animation (the pet's roll/ folder) plays while the
 window travels from the big cat to the bottom-left; going back home it plays in reverse
@@ -80,6 +85,7 @@ class PetOverlay:
         self.set_pet(app.store.settings["pet"])
         self.roll_facing = "right"
         self.transform_index = None  # frame shown while transforming, else None
+        self.transform_rect = None  # (x, y, w, h) on screen of that frame meanwhile
         self.transform_task = None
         self.shown = False
         self.pet_view = None  # the home page's PetView, hidden while we stand in for it
@@ -89,8 +95,8 @@ class PetOverlay:
         form.ShowInTaskbar = False
         form.StartPosition = FormStartPosition.Manual
         scale = self.window.scale_in
-        self.rest_size = Size(scale(self.SIZE * 1.25), scale(self.SIZE))
-        form.Size = self.rest_size
+        self.rest_size = Size(scale(self.SIZE * 1.25), scale(self.SIZE))  # the sitting cat's box
+        form.Size = self.rest_size  # (until _follow covers the main window with it)
         self._double_buffer(form)
         form.Paint += self._paint
         self.set_theme(t)
@@ -182,11 +188,35 @@ class PetOverlay:
         top_left = self.anchor.PointToScreen(Point(0, 0))
         return Point(top_left.X, top_left.Y - self.rest_size.Height + 6)
 
+    def _area(self):
+        """Where the window is, on screen: over the main window's whole content area."""
+        main = self.window.native
+        return main.RectangleToScreen(main.ClientRectangle)
+
     def _follow(self, *args):
         if self.anchor is None or not self.anchor.IsHandleCreated:
             return
-        if self.transform_index is None:  # mid-transform the animation places the window
-            self.form.Location = self._rest_location()
+        area = self._area()
+        if self.form.Bounds != area:  # (only when the main window moved / was resized)
+            self.form.Bounds = area
+        self.form.Invalidate()
+
+    def _local(self, x, y):
+        """A point on screen -> in the window."""
+        return x - self.form.Left, y - self.form.Top
+
+    def _invalidate(self, *rects):
+        """Repaint just these screen rects (x, y, w, h) of the window (a whole-window
+        repaint every frame would be slow: the window is as big as the app)."""
+        from System.Drawing import Rectangle
+
+        for x, y, w, h in rects:
+            lx, ly = self._local(x, y)
+            self.form.Invalidate(Rectangle(int(lx) - 2, int(ly) - 2, int(w) + 5, int(h) + 5))
+
+    def _rest_rect(self):
+        loc = self._rest_location()
+        return (loc.X, loc.Y, self.rest_size.Width, self.rest_size.Height)
 
     # ---------------------------------------------------------------- page changes
 
@@ -225,9 +255,8 @@ class PetOverlay:
         if self.transform_index is None:
             return
         self.transform_index = None
-        self.form.Size = self.rest_size
+        self.transform_rect = None
         self._follow()
-        self.form.Invalidate()
 
     def _home_rect(self, shift_px):
         """Screen rect (x, y, w, h) of the big cat itself, after the page moves shift_px."""
@@ -263,8 +292,6 @@ class PetOverlay:
         return (x - l * win_w, y - t * win_h, win_w, win_h)
 
     async def _transform(self, out, shift_px):
-        from System.Drawing import Rectangle
-
         # Leaving home the roll ends sitting facing right; going home it starts from the
         # corner cat as it is, so a cat facing left (after running left) rolls mirrored.
         facing = "right" if out else self.facing
@@ -282,9 +309,10 @@ class PetOverlay:
             a, b = self._window_for(n - 1, corner, facing), self._window_for(0, home, "right")
         self.pet_view.set_pet_hidden(True)
         self.transform_index = 0 if out else n - 1
-        self.form.Bounds = Rectangle(*(round(v) for v in a))
-        self.form.Invalidate()
+        self.transform_rect = a
+        self.form.Invalidate()  # (clears the sitting cat when rolling home)
         self.set_shown(True)
+        self.form.Update()
         loop = asyncio.get_running_loop()
         total = n * self.TRANSFORM_FRAME
         start = loop.time()
@@ -298,8 +326,9 @@ class PetOverlay:
                     # is upside down / seen from the back, so it ends like the home picture.
                     self.roll_facing = "left" if self.transform_index >= self.UNMIRROR_AT else "right"
                 e = (1 - math.cos(math.pi * k)) / 2  # ease in and out
-                self.form.Bounds = Rectangle(*(round(p + (q - p) * e) for p, q in zip(a, b)))
-                self.form.Invalidate()
+                old, self.transform_rect = self.transform_rect, tuple(
+                    p + (q - p) * e for p, q in zip(a, b))
+                self._invalidate(old, self.transform_rect)
                 self.form.Update()
                 await asyncio.sleep(1 / 120)
         finally:
@@ -334,7 +363,7 @@ class PetOverlay:
                 frame = (min(int(k * count), count - 1) + 1) % count  # 1, 2, ... then 0 = sit
                 if frame != self.frame:
                     self.frame = frame
-                    self.form.Invalidate()
+                    self._invalidate(self._rest_rect())
                 await asyncio.sleep(1 / 120)
         finally:
             self.task = None
@@ -349,14 +378,19 @@ class PetOverlay:
         g = event.Graphics
         g.InterpolationMode = InterpolationMode.HighQualityBicubic
         g.SmoothingMode = SmoothingMode.AntiAlias
-        w, h = self.form.ClientSize.Width, self.form.ClientSize.Height
-        if self.transform_index is not None:  # the window is sized to the frame exactly
+        if self.transform_index is not None:  # the frame exactly on transform_rect
+            x, y, w, h = self.transform_rect
+            x, y = self._local(x, y)
             g.DrawImage(self.roll[self.roll_facing][self.transform_index],
-                        0.0, 0.0, float(w), float(h))
+                        float(x), float(y), float(w), float(h))
             return
         frames = self.frames[self.facing]
-        if not frames:
+        if not frames or self.anchor is None:
             return
+        # the sitting / hopping cat, in its box standing on the nav bar
+        rx, ry, w, h = self._rest_rect()
+        rx, ry = self._local(rx, ry)
+        g.TranslateTransform(float(rx), float(ry))
         img = frames[self.frame % len(frames)]
         ih = h - self.window.scale_in(8)
         iw = min(w, ih * img.Width / img.Height)
