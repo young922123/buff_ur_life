@@ -1150,7 +1150,8 @@ class BuffUrLife(toga.App):
             line = msg["text"]
         else:
             line = pet.status(self.species, len(flex), done, self.mood)
-        state = "complete" if flex and done == len(flex) else (
+        all_done = bool(items) and all(x.done for x in items)
+        state = "complete" if all_done else (
             "sleepy" if self.mood == "tired" else "normal"
         )
         self.home_pet_message, self.home_pet_state = line, state
@@ -1206,7 +1207,7 @@ class BuffUrLife(toga.App):
 
     def on_toggle(self, task):
         if task.kind == "fixed":
-            self.open_editor(task)
+            self.toggle_task(task)
             return
         self.toggle_task(task)
 
@@ -1218,14 +1219,13 @@ class BuffUrLife(toga.App):
         task.done = not task.done
         if task.done:
             self.store.affection += 1
-            if task.kind == "flex":
-                left = sum(1 for x in self.today_items() if x.kind == "flex" and not x.done)
-                if task.day == self.today.isoformat() and left == 0:
-                    self.store.pet_message = {
-                        "day": self.today.isoformat(),
-                        "text": f"今天的任務全部完成！\n{pet.sound(self.species)}"
-                                f"～你超棒！",
-                    }
+            left = sum(1 for x in self.today_items() if not x.done)
+            if left == 0:
+                self.store.pet_message = {
+                    "day": self.today.isoformat(),
+                    "text": f"今天的任務全部完成！\n{pet.sound(self.species)}"
+                            f"～你超棒！",
+                }
 
     def toggle_task(self, task):
         was_checked_in = self.today_checked_in()
