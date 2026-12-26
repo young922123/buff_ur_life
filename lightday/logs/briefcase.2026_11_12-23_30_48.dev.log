@@ -1,0 +1,578 @@
+Date/Time:       2026-11-12 23:30:48 
+Command line:    C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Lib\site-packages\briefcase\__main__.py dev -r
+
+OS Release:      Windows 11
+OS Version:      10.0.26200
+Architecture:    AMD64
+Platform:        Windows-11-10.0.26200-SP0
+
+Python exe:      C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Scripts\python.exe
+Python version:  3.14.8 (tags/v3.14.8:8e6e75d, Sep 30 2026, 18:19:33) [MSC v.1944 64 bit (AMD64)]
+Virtual env:     True
+Conda env:       False
+
+Briefcase:       0.4.6
+Target platform: windows
+Target format:   app
+
+Environment Variables:
+	ALLUSERSPROFILE=C:\ProgramData
+	APPDATA=C:\Users\0050y\AppData\Roaming
+	BUNDLED_DEBUGPY_PATH=c:\Users\0050y\.vscode\extensions\ms-python.debugpy-2026.6.0-win32-x64\bundled\libs\debugpy
+	CHROME_CRASHPAD_PIPE_NAME=\\.\pipe\crashpad_2940_GXBDDFBRFHCFNFYY
+	COLORTERM=truecolor
+	COMMONPROGRAMFILES=C:\Program Files\Common Files
+	COMMONPROGRAMFILES(X86)=C:\Program Files (x86)\Common Files
+	COMMONPROGRAMW6432=C:\Program Files\Common Files
+	COMPUTERNAME=咕咕嘎嘎
+	COMSPEC=C:\Windows\system32\cmd.exe
+	COPILOT_DEBUG_NONCE=d748dad009fef6d993d13bb0047e7519
+	DRIVERDATA=C:\Windows\System32\Drivers\DriverData
+	EFC_10068_1262719628=1
+	EFC_10068_1592913036=1
+	EFC_10068_2283032206=1
+	EFC_10068_3789132940=1
+	EFC_10068_4126798990=1
+	FPS_BROWSER_APP_PROFILE_STRING=Internet Explorer
+	FPS_BROWSER_USER_PROFILE_STRING=Default
+	GIT_ASKPASS=********************
+	HOMEDRIVE=C:
+	HOMEPATH=\Users\0050y
+	LANG=zh_TW.UTF-8
+	LOCALAPPDATA=C:\Users\0050y\AppData\Local
+	LOCAL_GIT_DIRECTORY=C:\Users\0050y\AppData\Local\GitHubDesktop\app-3.6.11\resources\app\git
+	LOGONSERVER=\\咕咕嘎嘎
+	NUMBER_OF_PROCESSORS=8
+	ONEDRIVE=C:\Users\0050y\OneDrive
+	OS=Windows_NT
+	PATH=C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Scripts;C:\Users\0050y\AppData\Local\Python\bin;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0\;C:\Windows\System32\OpenSSH\;C:\Program Files\Git\cmd;C:\Program Files\dotnet\;C:\Users\0050y\.local\bin;C:\Users\0050y\AppData\Local\Microsoft\WindowsApps;C:\Users\0050y\AppData\Local\Programs\Microsoft VS Code\bin;C:\Users\0050y\AppData\Local\Python\bin;C:\Users\0050y\AppData\Local\GitHubDesktop\bin;C:\Users\0050y\AppData\Local\Programs\Microsoft VS Code\bin\copilot-shim;;c:\Users\0050y\.vscode\extensions\ms-python.debugpy-2026.6.0-win32-x64\bundled\scripts\noConfigScripts;c:\Users\0050y\AppData\Roaming\Code\User\globalStorage\github.copilot-chat\debugCommand;C:\Users\0050y\AppData\Local\Programs\Microsoft VS Code\bin\copilot-shim
+	PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL
+	PROCESSOR_ARCHITECTURE=AMD64
+	PROCESSOR_IDENTIFIER=Intel64 Family 6 Model 189 Stepping 1, GenuineIntel
+	PROCESSOR_LEVEL=6
+	PROCESSOR_REVISION=bd01
+	PROGRAMDATA=C:\ProgramData
+	PROGRAMFILES=C:\Program Files
+	PROGRAMFILES(X86)=C:\Program Files (x86)
+	PROGRAMW6432=C:\Program Files
+	PSEXECUTIONPOLICYPREFERENCE=RemoteSigned
+	PSMODULEPATH=C:\Users\0050y\Documents\WindowsPowerShell\Modules;C:\Program Files\WindowsPowerShell\Modules;C:\Windows\system32\WindowsPowerShell\v1.0\Modules
+	PUBLIC=C:\Users\Public
+	PYDEVD_DISABLE_FILE_VALIDATION=1
+	PYTHONSTARTUP=c:\Users\0050y\AppData\Roaming\Code\User\workspaceStorage\a24f9c32c8ae8491ed9ea6cbf16b78b3\ms-python.python\pythonrc.py
+	SESSIONNAME=Console
+	SYSTEMDRIVE=C:
+	SYSTEMROOT=C:\Windows
+	TEMP=C:\Users\0050y\AppData\Local\Temp
+	TERM_PROGRAM=vscode
+	TERM_PROGRAM_VERSION=1.146.0
+	TMP=C:\Users\0050y\AppData\Local\Temp
+	USERDOMAIN=咕咕嘎嘎
+	USERDOMAIN_ROAMINGPROFILE=咕咕嘎嘎
+	USERNAME=0050y
+	USERPROFILE=C:\Users\0050y
+	VIRTUAL_ENV=C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv
+	VIRTUAL_ENV_PROMPT=.venv
+	VSCODE_DEBUGPY_ADAPTER_ENDPOINTS=c:\Users\0050y\.vscode\extensions\ms-python.debugpy-2026.6.0-win32-x64\.noConfigDebugAdapterEndpoints\endpoint-8cd835933a6c46ca.txt
+	VSCODE_GIT_ASKPASS_EXTRA_ARGS=********************
+	VSCODE_GIT_ASKPASS_MAIN=********************
+	VSCODE_GIT_ASKPASS_NODE=********************
+	VSCODE_GIT_IPC_HANDLE=\\.\pipe\vscode-git-6e6f68454e-sock
+	VSCODE_INJECTION=1
+	VSCODE_PYTHON_AUTOACTIVATE_GUARD=1
+	WINDIR=C:\Windows
+	_OLD_VIRTUAL_PATH=C:\Users\0050y\AppData\Local\Python\bin;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0\;C:\Windows\System32\OpenSSH\;C:\Program Files\Git\cmd;C:\Program Files\dotnet\;C:\Users\0050y\.local\bin;C:\Users\0050y\AppData\Local\Microsoft\WindowsApps;C:\Users\0050y\AppData\Local\Programs\Microsoft VS Code\bin;C:\Users\0050y\AppData\Local\Python\bin;C:\Users\0050y\AppData\Local\GitHubDesktop\bin;C:\Users\0050y\AppData\Local\Programs\Microsoft VS Code\bin\copilot-shim;;c:\Users\0050y\.vscode\extensions\ms-python.debugpy-2026.6.0-win32-x64\bundled\scripts\noConfigScripts;c:\Users\0050y\AppData\Roaming\Code\User\globalStorage\github.copilot-chat\debugCommand;C:\Users\0050y\AppData\Local\Programs\Microsoft VS Code\bin\copilot-shim
+
+pyproject.toml:
+# This project was generated with 0.4.5 using template: https://github.com/beeware/briefcase-template @ v0.4.5
+[tool.briefcase]
+project_name = "LightDay"
+bundle = "com.lightday"
+version = "0.0.1"
+url = "https://lightday.com/lightday"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+author = "young"
+author_email = "12345young03281@gmail.com"
+
+[tool.briefcase.app.lightday]
+formal_name = "LightDay"
+description = "輕日常 - AI (Claude) brain-dump scheduler with a pet"
+long_description = """More details about the app should go here.
+"""
+sources = [
+    "src/lightday",
+]
+test_sources = [
+    "tests",
+]
+
+requires = [
+    "anthropic",
+]
+test_requires = [
+    "pytest",
+]
+
+[tool.briefcase.app.lightday.macOS]
+universal_build = true
+requires = [
+    "toga-cocoa~=0.5.0",
+    "std-nslog~=2.0.0",
+]
+
+[tool.briefcase.app.lightday.linux]
+requires = [
+    "toga-gtk~=0.5.0",
+]
+
+[tool.briefcase.app.lightday.linux.system.debian]
+system_requires = [
+    # Needed to compile pycairo wheel
+    "libcairo2-dev",
+    "libgirepository-2.0-dev",
+]
+
+system_runtime_requires = [
+    # Needed to provide GTK and its GI bindings
+    "gir1.2-gtk-3.0",
+    "libgirepository-2.0-0",
+    # Dependencies that GTK looks for at runtime
+    "libcanberra-gtk3-module",
+    # Needed to provide WebKit2 at runtime
+    # "gir1.2-webkit2-4.1",
+]
+
+[tool.briefcase.app.lightday.linux.system.rhel]
+system_requires = [
+    # Needed to compile pycairo wheel
+    "cairo-gobject-devel",
+    # Needed to compile PyGObject wheel
+    "gobject-introspection-devel",
+]
+
+system_runtime_requires = [
+    # Needed to support Python bindings to GTK
+    "gobject-introspection",
+    # Needed to provide GTK
+    "gtk3",
+    # Dependencies that GTK looks for at runtime
+    "libcanberra-gtk3",
+    # Needed to provide WebKit2 at runtime
+    # "webkit2gtk4.1",
+]
+
+[tool.briefcase.app.lightday.linux.system.suse]
+system_requires = [
+    # Needed to compile pycairo wheel
+    "cairo-devel",
+    # Needed to compile PyGObject wheel
+    "gobject-introspection-devel",
+]
+
+system_runtime_requires = [
+    # Needed to provide GTK
+    "gtk3",
+    # Needed to support Python bindings to GTK
+    "gobject-introspection", "typelib(Gtk) = 3.0",
+    # Dependencies that GTK looks for at runtime
+    "libcanberra-gtk3-module",
+    # Needed to provide WebKit2 at runtime
+    # "libwebkit2gtk3", "typelib(WebKit2)",
+]
+
+[tool.briefcase.app.lightday.linux.system.arch]
+system_requires = [
+    # Needed to compile pycairo wheel
+    "cairo",
+    # Needed to compile PyGObject wheel
+    "gobject-introspection",
+    # Runtime dependencies that need to exist so that the
+    # Arch package passes final validation.
+    # Needed to provide GTK
+    "gtk3",
+    # Dependencies that GTK looks for at runtime
+    "libcanberra",
+    # Needed to provide WebKit2
+    # "webkit2gtk",
+]
+
+system_runtime_requires = [
+    # Needed to provide GTK
+    "gtk3",
+    # Needed to provide PyGObject bindings
+    "gobject-introspection-runtime",
+    # Dependencies that GTK looks for at runtime
+    "libcanberra",
+    # Needed to provide WebKit2 at runtime
+    # "webkit2gtk",
+]
+
+[tool.briefcase.app.lightday.linux.appimage]
+manylinux = "manylinux_2_28"
+
+system_requires = [
+    # Needed to compile pycairo wheel
+    "cairo-gobject-devel",
+    # Needed to compile PyGObject wheel
+    "gobject-introspection-devel",
+    # Needed to provide GTK
+    "gtk3-devel",
+    # Dependencies that GTK looks for at runtime, that need to be
+    # in the build environment to be picked up by linuxdeploy
+    "libcanberra-gtk3",
+    "PackageKit-gtk3-module",
+    "gvfs-client",
+]
+
+linuxdeploy_plugins = [
+    "DEPLOY_GTK_VERSION=3 gtk",
+]
+
+[tool.briefcase.app.lightday.linux.flatpak]
+flatpak_runtime = "org.gnome.Platform"
+flatpak_runtime_version = "48"
+flatpak_sdk = "org.gnome.Sdk"
+
+[tool.briefcase.app.lightday.windows]
+requires = [
+    "toga-winforms~=0.5.0",
+]
+
+# Mobile deployments
+[tool.briefcase.app.lightday.iOS]
+requires = [
+    "toga-iOS~=0.5.0",
+]
+
+[tool.briefcase.app.lightday.android]
+requires = [
+    "toga-android~=0.5.0",
+]
+
+base_theme = "Theme.MaterialComponents.Light.DarkActionBar"
+
+build_gradle_dependencies = [
+    "com.google.android.material:material:1.13.0",
+    # Needed for DetailedList
+    # "androidx.swiperefreshlayout:swiperefreshlayout:1.1.0",
+    # Needed for MapView
+    # "org.osmdroid:osmdroid-android:6.1.20",
+    # Needed for WebView
+    # "androidx.webkit:webkit:1.15.0",
+]
+
+# Needed for WebView
+# build_gradle_extra_content="""
+# chaquopy.defaultConfig.staticProxy("toga_android.widgets.internal.webview")
+# """
+
+# Web deployments
+[tool.briefcase.app.lightday.web]
+requires = [
+    "toga-web~=0.5.0",
+]
+
+Briefcase Log:
+[23:30:26]                                                                                                                                                                dev.py:295
+           [lightday] Activating dev environment...                                                                                                                       dev.py:295
+           Recreating virtual environment (venv-dev.cp314-win_amd64)... started                                                                                           venv.py:42
+                                                                                                                                                                   subprocess.py:845
+           >>> Running Command:                                                                                                                                    subprocess.py:845
+           >>>     'C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Scripts\python.exe' -m venv --without-pip                                                   subprocess.py:845
+           'C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64'                                                                     
+           >>> Working Directory:                                                                                                                                  subprocess.py:845
+           >>>     C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday                                                                                           subprocess.py:845
+           >>> Return code: 0                                                                                                                                      subprocess.py:845
+                                                                                                                                                                   subprocess.py:845
+           Recreating virtual environment (venv-dev.cp314-win_amd64)... done                                                                                              venv.py:42
+                                                                                                                                                                          dev.py:311
+           [lightday] Installing requirements...                                                                                                                          dev.py:311
+           Installing dev requirements... started                                                                                                                         dev.py:113
+                                                                                                                                                                   subprocess.py:845
+           >>> Running Command:                                                                                                                                    subprocess.py:845
+           >>>     'C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Scripts\python.exe' -u -X utf8 -m pip --python                                              subprocess.py:845
+           'C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Scripts\python.exe' install                                          
+           --disable-pip-version-check --no-user --upgrade anthropic 'toga-winforms~=0.5.0' pytest                                                                                  
+           >>> Working Directory:                                                                                                                                  subprocess.py:845
+           >>>     C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday                                                                                           subprocess.py:845
+[23:30:28] Collecting anthropic                                                                                                                                    subprocess.py:196
+             Downloading anthropic-2.8.0-py3-none-any.whl.metadata (3.6 kB)                                                                                        subprocess.py:196
+           Collecting toga-winforms~=0.5.0                                                                                                                         subprocess.py:196
+             Using cached toga_winforms-0.5.7-py3-none-any.whl.metadata (3.5 kB)                                                                                   subprocess.py:196
+           Collecting pytest                                                                                                                                       subprocess.py:196
+             Downloading pytest-9.2.0-py3-none-any.whl.metadata (7.9 kB)                                                                                           subprocess.py:196
+           Collecting platformdirs>=4.1 (from toga-winforms~=0.5.0)                                                                                                subprocess.py:196
+             Downloading platformdirs-4.14.5-py3-none-any.whl.metadata (5.7 kB)                                                                                    subprocess.py:196
+[23:30:29] Collecting pythonnet>=3.0.0 (from toga-winforms~=0.5.0)                                                                                                 subprocess.py:196
+             Using cached pythonnet-3.2.1-cp311.cp312.cp313.cp314.cp315-none-any.whl.metadata (6.5 kB)                                                             subprocess.py:196
+           Collecting toga-core==0.5.7 (from toga-winforms~=0.5.0)                                                                                                 subprocess.py:196
+             Using cached toga_core-0.5.7-py3-none-any.whl.metadata (4.0 kB)                                                                                       subprocess.py:196
+           Collecting pillow>=10.0.0 (from toga-winforms~=0.5.0)                                                                                                   subprocess.py:196
+             Downloading pillow-13.0.0-cp314-cp314-win_amd64.whl.metadata (9.3 kB)                                                                                 subprocess.py:196
+           Collecting dotnet-WebView2.WinForms>=1.0.4078.44 (from toga-winforms~=0.5.0)                                                                            subprocess.py:196
+             Downloading dotnet_webview2_winforms-1.0.4314.35-py3-none-win_amd64.whl.metadata (4.2 kB)                                                             subprocess.py:196
+           Collecting travertino==0.5.7 (from toga-core==0.5.7->toga-winforms~=0.5.0)                                                                              subprocess.py:196
+             Using cached travertino-0.5.7-py3-none-any.whl.metadata (3.0 kB)                                                                                      subprocess.py:196
+[23:30:30] Collecting anyio<5,>=4.1.0 (from anthropic)                                                                                                             subprocess.py:196
+             Downloading anyio-4.16.0-py3-none-any.whl.metadata (4.7 kB)                                                                                           subprocess.py:196
+           Collecting docstring-parser<1,>=0.15 (from anthropic)                                                                                                   subprocess.py:196
+             Downloading docstring_parser-0.18.0-py3-none-any.whl.metadata (3.5 kB)                                                                                subprocess.py:196
+           Collecting httpx2<3,>=2.0.0 (from anthropic)                                                                                                            subprocess.py:196
+             Downloading httpx2-2.16.0-py3-none-any.whl.metadata (10 kB)                                                                                           subprocess.py:196
+           Collecting jiter<1,>=0.4.0 (from anthropic)                                                                                                             subprocess.py:196
+             Downloading jiter-0.19.0-cp314-cp314-win_amd64.whl.metadata (5.3 kB)                                                                                  subprocess.py:196
+           Collecting opentelemetry-api<2,>=1.1.0 (from anthropic)                                                                                                 subprocess.py:196
+             Downloading opentelemetry_api-1.45.2-py3-none-any.whl.metadata (1.4 kB)                                                                               subprocess.py:196
+           Collecting pydantic<3,>=1.10.0 (from anthropic)                                                                                                         subprocess.py:196
+             Downloading pydantic-2.14.3-py3-none-any.whl.metadata (141 kB)                                                                                        subprocess.py:196
+           Collecting sniffio<2,>=1 (from anthropic)                                                                                                               subprocess.py:196
+             Downloading sniffio-1.3.1-py3-none-any.whl.metadata (3.9 kB)                                                                                          subprocess.py:196
+           Collecting typing-extensions<5,>=4.14 (from anthropic)                                                                                                  subprocess.py:196
+             Using cached typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)                                                                              subprocess.py:196
+           Collecting idna>=2.8 (from anyio<5,>=4.1.0->anthropic)                                                                                                  subprocess.py:196
+             Using cached idna-3.20-py3-none-any.whl.metadata (7.2 kB)                                                                                             subprocess.py:196
+[23:30:31] Collecting httpcore2==2.16.0 (from httpx2<3,>=2.0.0->anthropic)                                                                                         subprocess.py:196
+             Downloading httpcore2-2.16.0-py3-none-any.whl.metadata (27 kB)                                                                                        subprocess.py:196
+           Collecting truststore>=0.10 (from httpx2<3,>=2.0.0->anthropic)                                                                                          subprocess.py:196
+             Using cached truststore-0.10.5-py3-none-any.whl.metadata (4.5 kB)                                                                                     subprocess.py:196
+           Collecting h11>=0.16 (from httpcore2==2.16.0->httpx2<3,>=2.0.0->anthropic)                                                                              subprocess.py:196
+             Using cached h11-0.16.0-py3-none-any.whl.metadata (8.3 kB)                                                                                            subprocess.py:196
+           Collecting annotated-types>=0.6.0 (from pydantic<3,>=1.10.0->anthropic)                                                                                 subprocess.py:196
+             Downloading annotated_types-0.8.0-py3-none-any.whl.metadata (15 kB)                                                                                   subprocess.py:196
+           Collecting pydantic-core==2.50.4 (from pydantic<3,>=1.10.0->anthropic)                                                                                  subprocess.py:196
+             Downloading pydantic_core-2.50.4-cp314-cp314-win_amd64.whl.metadata (6.7 kB)                                                                          subprocess.py:196
+           Collecting typing-inspection>=0.4.4 (from pydantic<3,>=1.10.0->anthropic)                                                                               subprocess.py:196
+             Downloading typing_inspection-0.4.5-py3-none-any.whl.metadata (2.6 kB)                                                                                subprocess.py:196
+[23:30:32] Collecting colorama>=0.4 (from pytest)                                                                                                                  subprocess.py:196
+             Using cached colorama-0.4.6-py2.py3-none-any.whl.metadata (17 kB)                                                                                     subprocess.py:196
+           Collecting iniconfig>=2 (from pytest)                                                                                                                   subprocess.py:196
+             Using cached iniconfig-2.3.1-py3-none-any.whl.metadata (2.8 kB)                                                                                       subprocess.py:196
+           Collecting packaging>=24 (from pytest)                                                                                                                  subprocess.py:196
+             Using cached packaging-26.3-py3-none-any.whl.metadata (3.5 kB)                                                                                        subprocess.py:196
+           Collecting pluggy<2,>=1.6 (from pytest)                                                                                                                 subprocess.py:196
+             Using cached pluggy-1.7.0-py3-none-any.whl.metadata (5.0 kB)                                                                                          subprocess.py:196
+           Collecting pygments>=2.15 (from pytest)                                                                                                                 subprocess.py:196
+             Using cached pygments-2.21.0-py3-none-any.whl.metadata (2.5 kB)                                                                                       subprocess.py:196
+           Collecting clr_loader<0.4.0,>=0.3.1 (from pythonnet>=3.0.0->toga-winforms~=0.5.0)                                                                       subprocess.py:196
+             Using cached clr_loader-0.3.1-py3-none-any.whl.metadata (1.4 kB)                                                                                      subprocess.py:196
+           Collecting cffi>=1.17 (from clr_loader<0.4.0,>=0.3.1->pythonnet>=3.0.0->toga-winforms~=0.5.0)                                                           subprocess.py:196
+             Using cached cffi-2.1.1-cp314-cp314-win_amd64.whl.metadata (2.6 kB)                                                                                   subprocess.py:196
+           Collecting pycparser (from cffi>=1.17->clr_loader<0.4.0,>=0.3.1->pythonnet>=3.0.0->toga-winforms~=0.5.0)                                                subprocess.py:196
+             Downloading pycparser-3.12-py3-none-any.whl.metadata (9.7 kB)                                                                                         subprocess.py:196
+           Using cached toga_winforms-0.5.7-py3-none-any.whl (153 kB)                                                                                              subprocess.py:196
+           Using cached toga_core-0.5.7-py3-none-any.whl (170 kB)                                                                                                  subprocess.py:196
+           Using cached travertino-0.5.7-py3-none-any.whl (26 kB)                                                                                                  subprocess.py:196
+           Downloading anthropic-2.8.0-py3-none-any.whl (2.5 MB)                                                                                                   subprocess.py:196
+[23:30:33]    ---------------------------------------- 2.5/2.5 MB 3.5 MB/s  0:00:00                                                                                subprocess.py:196
+           Downloading anyio-4.16.0-py3-none-any.whl (134 kB)                                                                                                      subprocess.py:196
+           Downloading docstring_parser-0.18.0-py3-none-any.whl (22 kB)                                                                                            subprocess.py:196
+           Downloading httpx2-2.16.0-py3-none-any.whl (97 kB)                                                                                                      subprocess.py:196
+           Downloading httpcore2-2.16.0-py3-none-any.whl (85 kB)                                                                                                   subprocess.py:196
+           Downloading jiter-0.19.0-cp314-cp314-win_amd64.whl (225 kB)                                                                                             subprocess.py:196
+           Downloading opentelemetry_api-1.45.2-py3-none-any.whl (60 kB)                                                                                           subprocess.py:196
+           Downloading pydantic-2.14.3-py3-none-any.whl (494 kB)                                                                                                   subprocess.py:196
+           Downloading pydantic_core-2.50.4-cp314-cp314-win_amd64.whl (2.3 MB)                                                                                     subprocess.py:196
+              ---------------------------------------- 2.3/2.3 MB 11.2 MB/s  0:00:00                                                                               subprocess.py:196
+           Downloading sniffio-1.3.1-py3-none-any.whl (10 kB)                                                                                                      subprocess.py:196
+           Using cached typing_extensions-4.16.0-py3-none-any.whl (45 kB)                                                                                          subprocess.py:196
+           Downloading pytest-9.2.0-py3-none-any.whl (411 kB)                                                                                                      subprocess.py:196
+[23:30:34] Using cached pluggy-1.7.0-py3-none-any.whl (27 kB)                                                                                                      subprocess.py:196
+           Downloading annotated_types-0.8.0-py3-none-any.whl (13 kB)                                                                                              subprocess.py:196
+           Using cached colorama-0.4.6-py2.py3-none-any.whl (25 kB)                                                                                                subprocess.py:196
+           Downloading dotnet_webview2_winforms-1.0.4314.35-py3-none-win_amd64.whl (267 kB)                                                                        subprocess.py:196
+           Using cached h11-0.16.0-py3-none-any.whl (37 kB)                                                                                                        subprocess.py:196
+           Using cached idna-3.20-py3-none-any.whl (69 kB)                                                                                                         subprocess.py:196
+           Using cached iniconfig-2.3.1-py3-none-any.whl (7.6 kB)                                                                                                  subprocess.py:196
+           Using cached packaging-26.3-py3-none-any.whl (129 kB)                                                                                                   subprocess.py:196
+           Downloading pillow-13.0.0-cp314-cp314-win_amd64.whl (7.3 MB)                                                                                            subprocess.py:196
+              ---------------------------------------- 7.3/7.3 MB 11.6 MB/s  0:00:00                                                                               subprocess.py:196
+           Downloading platformdirs-4.14.5-py3-none-any.whl (35 kB)                                                                                                subprocess.py:196
+           Using cached pygments-2.21.0-py3-none-any.whl (1.3 MB)                                                                                                  subprocess.py:196
+           Using cached pythonnet-3.2.1-cp311.cp312.cp313.cp314.cp315-none-any.whl (222 kB)                                                                        subprocess.py:196
+           Using cached clr_loader-0.3.1-py3-none-any.whl (55 kB)                                                                                                  subprocess.py:196
+           Using cached cffi-2.1.1-cp314-cp314-win_amd64.whl (187 kB)                                                                                              subprocess.py:196
+           Using cached truststore-0.10.5-py3-none-any.whl (19 kB)                                                                                                 subprocess.py:196
+           Downloading typing_inspection-0.4.5-py3-none-any.whl (14 kB)                                                                                            subprocess.py:196
+           Downloading pycparser-3.12-py3-none-any.whl (62 kB)                                                                                                     subprocess.py:196
+[23:30:35] Installing collected packages: typing-extensions, truststore, travertino, sniffio, pygments, pycparser, pluggy, platformdirs, pillow, packaging, jiter, subprocess.py:196
+           iniconfig, idna, h11, docstring-parser, colorama, annotated-types, typing-inspection, toga-core, pytest, pydantic-core, opentelemetry-api, httpcore2,                    
+           cffi, anyio, pydantic, httpx2, clr_loader, pythonnet, anthropic, dotnet-WebView2.WinForms, toga-winforms                                                                 
+[23:30:45]                                                                                                                                                         subprocess.py:196
+           Successfully installed annotated-types-0.8.0 anthropic-2.8.0 anyio-4.16.0 cffi-2.1.1 clr_loader-0.3.1 colorama-0.4.6 docstring-parser-0.18.0            subprocess.py:196
+           dotnet-WebView2.WinForms-1.0.4314.35 h11-0.16.0 httpcore2-2.16.0 httpx2-2.16.0 idna-3.20 iniconfig-2.3.1 jiter-0.19.0 opentelemetry-api-1.45.2                           
+           packaging-26.3 pillow-13.0.0 platformdirs-4.14.5 pluggy-1.7.0 pycparser-3.12 pydantic-2.14.3 pydantic-core-2.50.4 pygments-2.21.0 pytest-9.2.0                           
+           pythonnet-3.2.1 sniffio-1.3.1 toga-core-0.5.7 toga-winforms-0.5.7 travertino-0.5.7 truststore-0.10.5 typing-extensions-4.16.0 typing-inspection-0.4.5                    
+           >>> Return code: 0                                                                                                                                      subprocess.py:845
+                                                                                                                                                                   subprocess.py:845
+           Installing dev requirements... done                                                                                                                            dev.py:113
+                                                                                                                                                                          dev.py:331
+           [lightday] Starting in dev mode...                                                                                                                             dev.py:331
+                                                                                                                                                                   subprocess.py:845
+           >>> Running Command:                                                                                                                                    subprocess.py:845
+           >>>     'C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Scripts\python.exe' -c 'import runpy,       subprocess.py:845
+           sys;sys.path.pop(0);sys.argv.extend([]);runpy.run_module("lightday", run_name="__main__", alter_sys=True)'                                                               
+           >>> Working Directory:                                                                                                                                  subprocess.py:845
+           >>>     C:\Users\0050y                                                                                                                                  subprocess.py:845
+           >>> Environment Overrides:                                                                                                                              subprocess.py:845
+           >>>     PYTHONPATH=C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\src                                                                            subprocess.py:845
+           >>>     PYTHONMALLOC=default                                                                                                                            subprocess.py:845
+           >>>     PYTHONUNBUFFERED=1                                                                                                                              subprocess.py:845
+           >>>     PYTHONDEVMODE=1                                                                                                                                 subprocess.py:845
+           >>>     PYTHONUTF8=1                                                                                                                                    subprocess.py:845
+           >>>                                                                                                                                                     subprocess.py:845
+           PATH=C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Scripts;C:\Users\0050y\Documents\GitHub\buff_ur                  
+           _life\.venv\Scripts;C:\Users\0050y\AppData\Local\Python\bin;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShe                  
+           ll\v1.0\;C:\Windows\System32\OpenSSH\;C:\Program Files\Git\cmd;C:\Program                                                                                                
+           Files\dotnet\;C:\Users\0050y\.local\bin;C:\Users\0050y\AppData\Local\Microsoft\WindowsApps;C:\Users\0050y\AppData\Local\Programs\Microsoft VS                            
+           Code\bin;C:\Users\0050y\AppData\Local\Python\bin;C:\Users\0050y\AppData\Local\GitHubDesktop\bin;C:\Users\0050y\AppData\Local\Programs\Microsoft VS                       
+           Code\bin\copilot-shim;;c:\Users\0050y\.vscode\extensions\ms-python.debugpy-2026.6.0-win32-x64\bundled\scripts\noConfigScripts;c:\Users\0050y\AppData\Ro                  
+           aming\Code\User\globalStorage\github.copilot-chat\debugCommand;C:\Users\0050y\AppData\Local\Programs\Microsoft VS Code\bin\copilot-shim                                  
+           >>>     VIRTUAL_ENV=C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64                                  subprocess.py:845
+           ===========================================================================                                                                                    run.py:175
+[23:30:48] Traceback (most recent call last):                                                                                                                      subprocess.py:196
+             File "<string>", line 1, in <module>                                                                                                                  subprocess.py:196
+               import runpy, sys;sys.path.pop(0);sys.argv.extend([]);runpy.run_module("lightday", run_name="__main__", alter_sys=True)                             subprocess.py:196
+                                                                     ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                             subprocess.py:196
+             File "<frozen runpy>", line 231, in run_module                                                                                                        subprocess.py:196
+             File "<frozen runpy>", line 98, in _run_module_code                                                                                                   subprocess.py:196
+             File "<frozen runpy>", line 88, in _run_code                                                                                                          subprocess.py:196
+             File "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\src\lightday\__main__.py", line 1, in <module>                                            subprocess.py:196
+               from lightday.app import main                                                                                                                       subprocess.py:196
+             File "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\src\lightday\app.py", line 16, in <module>                                                subprocess.py:196
+               from .ai import PlanError, apply_plan, make_plan                                                                                                    subprocess.py:196
+             File "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\src\lightday\ai.py", line 11, in <module>                                                 subprocess.py:196
+               import anthropic                                                                                                                                    subprocess.py:196
+             File "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Lib\site-packages\anthropic\__init__.py",    subprocess.py:196
+           line 176, in <module>                                                                                                                                                    
+               from .lib.tools import beta_tool, beta_async_tool                                                                                                   subprocess.py:196
+             File                                                                                                                                                  subprocess.py:196
+           "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Lib\site-packages\anthropic\lib\tools\__init__.py",                  
+           line 1, in <module>                                                                                                                                                      
+               from ._beta_runner import BetaToolRunner, BetaAsyncToolRunner, BetaStreamingToolRunner, BetaAsyncStreamingToolRunner                                subprocess.py:196
+             File                                                                                                                                                  subprocess.py:196
+           "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Lib\site-packages\anthropic\lib\tools\_beta_runner.                  
+           py", line 46, in <module>                                                                                                                                                
+               from ..streaming import BetaMessageStream, BetaAsyncMessageStream, ParsedBetaMessageStreamEvent                                                     subprocess.py:196
+             File                                                                                                                                                  subprocess.py:196
+           "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Lib\site-packages\anthropic\lib\streaming\__init__.                  
+           py", line 3, in <module>                                                                                                                                                 
+               from ._types import (                                                                                                                               subprocess.py:196
+               ...<8 lines>...                                                                                                                                     subprocess.py:196
+               )                                                                                                                                                   subprocess.py:196
+             File                                                                                                                                                  subprocess.py:196
+           "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Lib\site-packages\anthropic\lib\streaming\_types.py                  
+           ", line 4, in <module>                                                                                                                                                   
+               import jiter                                                                                                                                        subprocess.py:196
+             File "C:\Users\0050y\Documents\GitHub\buff_ur_life\lightday\.briefcase\lightday\venv-dev.cp314-win_amd64\Lib\site-packages\jiter\__init__.py", line   subprocess.py:196
+           1, in <module>                                                                                                                                                           
+               from .jiter import *                                                                                                                                subprocess.py:196
+           ImportError: DLL load failed while importing jiter: 應用程式控制原則已封鎖此檔案。                                                                      subprocess.py:196
+                                                                                                                                                                      __main__.py:42
+           Problem running app lightday (return code 1).                                                                                                              __main__.py:43
+           Saving log... started                                                                                                                                      console.py:566
+
+Main thread traceback:
+╭─────────────────────────────────────────────────────────────────────── Traceback (most recent call last) ────────────────────────────────────────────────────────────────────────╮
+│ C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Lib\site-packages\briefcase\__main__.py:27 in main                                                                            │
+│                                                                                                                                                                                  │
+│   24 │   │   │   Path.cwd() / "pyproject.toml",                                                                                                                                  │
+│   25 │   │   │   overrides=overrides,                                                                                                                                            │
+│   26 │   │   )                                                                                                                                                                   │
+│ ❱ 27 │   │   command(**options)                                                                                                                                                  │
+│   28 │   except HelpText as e:                                                                                                                                                   │
+│   29 │   │   console.info()                                                                                                                                                      │
+│   30 │   │   console.info(str(e))                                                                                                                                                │
+│                                                                                                                                                                                  │
+│ ╭───────────────────────────────────────────────────────────────── locals ─────────────────────────────────────────────────────────────────╮                                     │
+│ │       command = <briefcase.platforms.windows.app.WindowsAppDevCommand object at 0x00000234C55F81A0>                                      │                                     │
+│ │       console = <briefcase.console.Console object at 0x00000234C5416660>                                                                 │                                     │
+│ │             e = BriefcaseCommandError('Problem running app lightday (return code 1).')                                                   │                                     │
+│ │ extra_cmdline = ['-r']                                                                                                                   │                                     │
+│ │       options = {'appname': None, 'update_requirements': True, 'isolated': True, 'run_app': True, 'test_mode': False, 'passthrough': []} │                                     │
+│ │     overrides = {}                                                                                                                       │                                     │
+│ │        result = 200                                                                                                                      │                                     │
+│ ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯                                     │
+│                                                                                                                                                                                  │
+│ C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Lib\site-packages\briefcase\commands\dev.py:332 in __call__                                                                   │
+│                                                                                                                                                                                  │
+│   329 │   │   │   │   )                                                                                                                                                          │
+│   330 │   │   │   else:                                                                                                                                                          │
+│   331 │   │   │   │   self.console.info("Starting in dev mode...", prefix=app.app_name)                                                                                          │
+│ ❱ 332 │   │   │   return self.run_dev_app(                                                                                                                                       │
+│   333 │   │   │   │   app,                                                                                                                                                       │
+│   334 │   │   │   │   env=self.get_environment(app),                                                                                                                             │
+│   335 │   │   │   │   venv=venv,                                                                                                                                                 │
+│                                                                                                                                                                                  │
+│ ╭────────────────────────────────────────────────────────── locals ───────────────────────────────────────────────────────────╮                                                  │
+│ │                 app = <com.lightday.lightday v0.0.1 FinalizedAppConfig>                                                     │                                                  │
+│ │             appname = None                                                                                                  │                                                  │
+│ │             created = True                                                                                                  │                                                  │
+│ │         env_manager = 'venv'                                                                                                │                                                  │
+│ │           finalized = {'lightday': <com.lightday.lightday v0.0.1 FinalizedAppConfig>}                                       │                                                  │
+│ │            isolated = True                                                                                                  │                                                  │
+│ │             options = {}                                                                                                    │                                                  │
+│ │         passthrough = []                                                                                                    │                                                  │
+│ │             run_app = True                                                                                                  │                                                  │
+│ │                self = <briefcase.platforms.windows.app.WindowsAppDevCommand object at 0x00000234C55F81A0>                   │                                                  │
+│ │           test_mode = False                                                                                                 │                                                  │
+│ │ update_requirements = True                                                                                                  │                                                  │
+│ │                venv = <briefcase.integrations.virtual_environment.venv.VenvVirtualEnvironment object at 0x00000234C55F9940> │                                                  │
+│ ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯                                                  │
+│                                                                                                                                                                                  │
+│ C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Lib\site-packages\briefcase\commands\dev.py:180 in run_dev_app                                                                │
+│                                                                                                                                                                                  │
+│   177 │   │   │   )                                                                                                                                                              │
+│   178 │   │   │                                                                                                                                                                  │
+│   179 │   │   │   # Start streaming logs for the app.                                                                                                                            │
+│ ❱ 180 │   │   │   self._stream_app_logs(                                                                                                                                         │
+│   181 │   │   │   │   app,                                                                                                                                                       │
+│   182 │   │   │   │   popen=app_popen,                                                                                                                                           │
+│   183 │   │   │   │   clean_output=False,                                                                                                                                        │
+│                                                                                                                                                                                  │
+│ ╭────────────────────────────────────────────────────── locals ───────────────────────────────────────────────────────╮                                                          │
+│ │         app = <com.lightday.lightday v0.0.1 FinalizedAppConfig>                                                     │                                                          │
+│ │   app_popen = <Popen: returncode: 1 args: ['C:\\Users\\0050y\\Documents\\GitHub\\buff_ur_l...>                      │                                                          │
+│ │     cmdline = [                                                                                                     │                                                          │
+│ │               │   'C:\\Users\\0050y\\Documents\\GitHub\\buff_ur_life\\.venv\\Scripts\\python.exe',                  │                                                          │
+│ │               │   '-c',                                                                                             │                                                          │
+│ │               │   'import runpy, sys;sys.path.pop(0);sys.argv.extend([]);runpy.run_module("lightday'+39             │                                                          │
+│ │               ]                                                                                                     │                                                          │
+│ │         env = {                                                                                                     │                                                          │
+│ │               │   'PYTHONPATH': 'C:\\Users\\0050y\\Documents\\GitHub\\buff_ur_life\\lightday\\src',                 │                                                          │
+│ │               │   'PYTHONMALLOC': 'default',                                                                        │                                                          │
+│ │               │   'PYTHONUNBUFFERED': '1',                                                                          │                                                          │
+│ │               │   'PYTHONDEVMODE': '1',                                                                             │                                                          │
+│ │               │   'PYTHONUTF8': '1'                                                                                 │                                                          │
+│ │               }                                                                                                     │                                                          │
+│ │     env_key = 'PYTHONUTF8'                                                                                          │                                                          │
+│ │   env_value = '1'                                                                                                   │                                                          │
+│ │ main_module = 'lightday'                                                                                            │                                                          │
+│ │     options = {}                                                                                                    │                                                          │
+│ │ passthrough = []                                                                                                    │                                                          │
+│ │        self = <briefcase.platforms.windows.app.WindowsAppDevCommand object at 0x00000234C55F81A0>                   │                                                          │
+│ │        venv = <briefcase.integrations.virtual_environment.venv.VenvVirtualEnvironment object at 0x00000234C55F9940> │                                                          │
+│ ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯                                                          │
+│                                                                                                                                                                                  │
+│ C:\Users\0050y\Documents\GitHub\buff_ur_life\.venv\Lib\site-packages\briefcase\commands\run.py:212 in _stream_app_logs                                                           │
+│                                                                                                                                                                                  │
+│   209 │   │   │   │   # If we're monitoring an actual app (not just a log stream),                                                                                               │
+│   210 │   │   │   │   # and the app didn't exit cleanly, surface the error to the user.                                                                                          │
+│   211 │   │   │   │   if (status_code := popen.poll()) != 0:                                                                                                                     │
+│ ❱ 212 │   │   │   │   │   raise BriefcaseCommandError(                                                                                                                           │
+│   213 │   │   │   │   │   │   f"Problem running app {app.app_name} "                                                                                                             │
+│   214 │   │   │   │   │   │   f"(return code {status_code})."                                                                                                                    │
+│   215 │   │   │   │   │   )                                                                                                                                                      │
+│                                                                                                                                                                                  │
+│ ╭────────────────────────────────────────────── locals ──────────────────────────────────────────────╮                                                                           │
+│ │          app = <com.lightday.lightday v0.0.1 FinalizedAppConfig>                                   │                                                                           │
+│ │ clean_filter = None                                                                                │                                                                           │
+│ │ clean_output = False                                                                               │                                                                           │
+│ │   log_filter = <briefcase.commands.run.LogFilter object at 0x00000234C55F9D30>                     │                                                                           │
+│ │   log_stream = False                                                                               │                                                                           │
+│ │        popen = <Popen: returncode: 1 args: ['C:\\Users\\0050y\\Documents\\GitHub\\buff_ur_l...>    │                                                                           │
+│ │         self = <briefcase.platforms.windows.app.WindowsAppDevCommand object at 0x00000234C55F81A0> │                                                                           │
+│ │  status_code = 1                                                                                   │                                                                           │
+│ ╰────────────────────────────────────────────────────────────────────────────────────────────────────╯                                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+BriefcaseCommandError: Problem running app lightday (return code 1).

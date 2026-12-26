@@ -37,7 +37,7 @@ from .storage import Store
 from .widgets import (
     AIProgress, ArrowHeader, Drawn, Heading, NavBar, PetView, Pill, RoundButton, DesktopPet, Segmented,
     IconCircle, Painter, SplashScreen, TaskCard, font, pause_warming, repaint_stale,
-    reserve_scrollbar, warm_up,
+    reserve_scrollbar, warm_up, StreakBadge,
 )
 
 HOME, SCHEDULE, ADD, MOOD, FRIENDS = range(5)  # the pages; 設定 is its own screen (⚙ on 主頁)
@@ -1108,10 +1108,11 @@ class BuffUrLife(toga.App):
         s = self.store.settings
         page = self.page_box()
         page.style.gap = 10
-        self.date_pill = Pill(self.t, fmt_header(self.today), height=58, size=20)
+        self.date_pill = Pill(self.t, fmt_header(self.today), height=50, size=17)
         self.date_pill.canvas.style.flex = 1
-        gear = IconCircle(self.t, "icons/settings.png", 58, lambda w: self.open_settings())
-        header = toga.Box(children=[self.date_pill.canvas, gear.canvas],
+        self.streak_badge = StreakBadge(self.t)
+        gear = IconCircle(self.t, "icons/settings.png", 50, lambda w: self.open_settings())
+        header = toga.Box(children=[self.streak_badge.canvas, self.date_pill.canvas, gear.canvas],
                           style=Pack(direction=ROW, gap=12, background_color=self.t["bg"]))
         # tap the pet to pet it (no 摸摸 button any more; design: home.png)
         self.pet_view = PetView(self.t, s["pet"], "", on_pet=self.on_pat)
@@ -1143,6 +1144,7 @@ class BuffUrLife(toga.App):
         flex = [x for x in items if x.kind == "flex"]
         done = sum(x.done for x in flex)
         self.date_pill.set_text(fmt_header(self.today))
+        self.streak_badge.set_status(self.current_streak(), self.today_checked_in())
         msg = self.store.pet_message
         if msg.get("day") == self.today.isoformat() and msg.get("text"):
             line = msg["text"]
@@ -1177,6 +1179,24 @@ class BuffUrLife(toga.App):
                 self.home_cards.append(card)
                 box.add(card.canvas)
 
+    def current_streak(self):
+        today = self.today
+
+        def checked(day):
+            return any(t.kind == "flex" and t.done and t.day == day.isoformat()
+                       for t in self.store.tasks)
+
+        day = today if checked(today) else today - timedelta(days=1)
+        count = 0
+        while checked(day):
+            count += 1
+            day -= timedelta(days=1)
+        return count
+
+    def today_checked_in(self):
+        return any(t.kind == "flex" and t.done and t.day == self.today.isoformat()
+                   for t in self.store.tasks)
+
     def on_pat(self):
         self.store.affection += 1
         self.store.save()
@@ -1208,9 +1228,12 @@ class BuffUrLife(toga.App):
                     }
 
     def toggle_task(self, task):
+        was_checked_in = self.today_checked_in()
         self.mark_task(task)
         self.store.save()
         self.refresh_home(rebuild_cards=False)
+        if not was_checked_in and self.today_checked_in():
+            self.streak_badge.animate_checkin()
         if self.schedule_tab == 0:
             if task.kind == "flex" and not task.day:
                 self.refresh_week_unscheduled()

@@ -628,6 +628,58 @@ class Pill(Drawn):
             p.text(p.fit(self.text, w - 24, self.font), 22, h / 2, self.fg, self.font)
 
 
+class StreakBadge(Drawn):
+    """主頁日期左側的連續打卡火焰。"""
+
+    def __init__(self, t, count=0, active=False):
+        super().__init__(t, height=50, width=73)
+        self.count = count
+        self.active = active
+        self.animation_progress = None
+        self.animation_task = None
+
+    def set_status(self, count, active):
+        self.count = count
+        self.active = active
+        self.redraw()
+
+    def animate_checkin(self):
+        if self.animation_task is None:
+            self.animation_task = asyncio.ensure_future(self._animate_checkin())
+
+    async def _animate_checkin(self):
+        task = asyncio.current_task()
+        try:
+            for i in range(9):
+                self.animation_progress = i / 8
+                self.redraw()
+                await asyncio.sleep(0.2)
+        finally:
+            self.animation_progress = None
+            if self.animation_task is task:
+                self.animation_task = None
+            self.redraw()
+
+    def paint(self, p, w, h):
+        bg = "#EAEAEA" if not self.t.get("dark") else self.t["card"]
+        p.rect(1, 1, w - 2, h - 2, bg, h / 2)
+
+        if self.active:
+            if self.animation_progress is None:
+                frame = 2
+            else:
+                frame = int(self.animation_progress * 8) % 3
+            img = assets.image(f"home/streak/checkin/{frame}.png")
+        else:
+            img = assets.image("home/streak/checkin/idle.png")
+        if img is not None:
+            draw_fitted(p, img, 7, 9, 25, 33)
+
+        number_color = "#777777" if not self.active else self.t["pill_text"]
+        p.text(f"{self.count:02d}", w - 8, h / 2 + 2, number_color,
+               font(15, True), right=True)
+
+
 class ArrowHeader(Pill):
     """◀  November 2026  ▶"""
 
