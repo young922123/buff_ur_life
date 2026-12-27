@@ -607,9 +607,11 @@ class Pill(Drawn):
     """圓角膠囊：日期列、頁面標題、按鈕。"""
 
     def __init__(self, t, text, height=52, size=17, bold=True, bg=None, fg=None,
-                 border=None, align="center", width=None, on_press=None):
+                 border=None, align="center", width=None, on_press=None, min_size=None):
+        """min_size: a text too long for the pill gets smaller, down to this."""
         super().__init__(t, height=height, width=width, on_press=on_press)
         self.text, self.font, self.align = text, font(size, bold), align
+        self.sizes = [font(s, bold) for s in range(size, (min_size or size) - 1, -1)]
         self.bg, self.fg = bg or t["pill"], fg or t["pill_text"]
         self.border = border if border is not None else t["pill_border"]
 
@@ -622,14 +624,17 @@ class Pill(Drawn):
         if self.border:
             p.outline(1, 1, w - 2, h - 2, self.border, h / 2)
         if self.align == "center":
-            p.text(p.fit(self.text, w - 24, self.font), w / 2, h / 2, self.fg, self.font,
-                   center=True)
+            fnt = next((f for f in self.sizes if p.width(self.text, f) <= w - 24),
+                       self.sizes[-1])
+            room = w - (24 if len(self.sizes) == 1 else 10)  # (the smallest may go nearer the ends)
+            p.text(p.fit(self.text, room, fnt), w / 2, h / 2, self.fg, fnt, center=True)
         else:
             p.text(p.fit(self.text, w - 24, self.font), 22, h / 2, self.fg, self.font)
 
 
 class StreakBadge(Drawn):
-    """主頁日期左側的連續打卡火焰。"""
+    """主頁日期左側的連續打卡火焰。Gray until today counts; animate_checkin() plays the
+    flame and then shows the new number."""
 
     def __init__(self, t, count=0, active=False):
         super().__init__(t, height=50, width=73)
@@ -639,36 +644,36 @@ class StreakBadge(Drawn):
         self.animation_task = None
 
     def set_status(self, count, active):
+        """Without animation (one that is playing ends here)."""
+        task, self.animation_task = self.animation_task, None
+        if task is not None:
+            task.cancel()
+        self.animation_progress = None
         self.count = count
         self.active = active
         self.redraw()
 
-    def animate_checkin(self):
-        if self.animation_task is None:
-            self.animation_task = asyncio.ensure_future(self._animate_checkin())
+    def animate_checkin(self, count):
+        self.set_status(self.count, self.active)
+        self.animation_task = asyncio.ensure_future(self._animate_checkin(count))
 
-    async def _animate_checkin(self):
-        task = asyncio.current_task()
-        try:
-            for i in range(9):
-                self.animation_progress = i / 8
-                self.redraw()
-                await asyncio.sleep(0.2)
-        finally:
-            self.animation_progress = None
-            if self.animation_task is task:
-                self.animation_task = None
+    async def _animate_checkin(self, count):
+        for i in range(9):
+            self.animation_progress = i / 8
             self.redraw()
+            await asyncio.sleep(0.2)
+        self.animation_task = None
+        self.set_status(count, True)
 
     def paint(self, p, w, h):
         bg = "#EAEAEA" if not self.t.get("dark") else self.t["card"]
         p.rect(1, 1, w - 2, h - 2, bg, h / 2)
 
-        if self.active:
+        if self.active or self.animation_progress is not None:
             if self.animation_progress is None:
                 frame = 2
             else:
-                frame = int(self.animation_progress * 8) % 3
+                frame = round(self.animation_progress * 8) % 3
             img = assets.image(f"home/streak/checkin/{frame}.png")
         else:
             img = assets.image("home/streak/checkin/idle.png")
@@ -677,7 +682,7 @@ class StreakBadge(Drawn):
 
         number_color = "#777777" if not self.active else self.t["pill_text"]
         p.text(f"{self.count:02d}", w - 8, h / 2 + 2, number_color,
-               font(15, True), right=True)
+               font(15 if self.count < 100 else 12, True), right=True)
 
 
 class ArrowHeader(Pill):
@@ -726,8 +731,10 @@ class TaskCard(Drawn):
 
     MIN_H, MAX_LINES, TITLE_LH, SUB_LH = 78, 3, 19, 15
 
-    def __init__(self, t, task, sub, on_check=None, on_open=None, mode="check"):
+    def __init__(self, t, task, sub, on_check=None, on_open=None, mode="check", day=None):
+        """day: the date it is shown for (a weekly event has a check mark for each)."""
         super().__init__(t, height=self.MIN_H)
+        self.day = day
         self.task, self.sub, self.mode = task, sub, mode
         self.on_check, self.on_open = on_check, on_open
 
@@ -750,10 +757,11 @@ class TaskCard(Drawn):
             # otherwise bounce with the page's scroll bar. Repaints at the new height.
             self.canvas.style.height = needed
         y = h / 2 - block / 2 + self.TITLE_LH / 2
-        color = t["sub"] if task.done else t["title"]
+        done = task.is_done(self.day)
+        color = t["sub"] if done else t["title"]
         for line in titles:
             p.text(line, 58, y, color, title_font)
-            if task.done:
+            if done:
                 p.line(58, y + 1, 58 + p.width(line, title_font), y + 1, color, 1.2)
             y += self.TITLE_LH
         y += 4 - self.TITLE_LH / 2 + self.SUB_LH / 2
@@ -763,7 +771,7 @@ class TaskCard(Drawn):
 
         cx, cy = w - 40, h / 2
         if self.mode == "check":
-            if task.done:
+            if done:
                 p.circle(cx, cy, 11, t["accent"])
                 p.check(cx, cy, 11, t["accent_text"])
             else:

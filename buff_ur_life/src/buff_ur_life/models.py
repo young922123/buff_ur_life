@@ -21,8 +21,22 @@ class Task:
     weekly: bool = False  # 每週重複的固定行程（課表），從 `day` 那週開始
     pinned: bool = False  # 使用者手動指定了日期時間，AI 重新排程時不要動
     done: bool = False
+    done_days: list = field(default_factory=list)  # weekly：打勾了哪幾天（ISO date），每週各算各的
     shared: bool = True  # 固定行程：好友在「好友 › 行事曆」看得到（任務從不給好友看）
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+
+    def is_done(self, day=None):
+        """Checked off? A weekly event has its own check mark on each `day` (a date)."""
+        if self.weekly:
+            return day is not None and day.isoformat() in self.done_days
+        return self.done
+
+    def set_done(self, done, day=None):
+        if not self.weekly:
+            self.done = done
+        elif day is not None:
+            others = [x for x in self.done_days if x != day.isoformat()]
+            self.done_days = others + [day.isoformat()] if done else others
 
     def to_dict(self):
         return asdict(self)

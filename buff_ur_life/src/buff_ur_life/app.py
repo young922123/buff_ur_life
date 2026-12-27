@@ -17,7 +17,7 @@ from pathlib import Path
 import toga
 from toga.style.pack import BOLD, CENTER, COLUMN, ROW, Pack
 
-from . import android_pet, android_widgets, assets, avatar, ios, macos, notify, pet, pet_overlay, social, windows_tray
+from . import android_pet, android_widgets, assets, avatar, ios, macos, notify, pet, pet_overlay, social, streak, windows_tray
 from .batching import batch_layout, batched, frozen_window, set_widths_with_one_layout
 from .account import Account
 from .friends import FriendsPage
@@ -199,6 +199,8 @@ class BuffUrLife(toga.App):
             self.tray = windows_tray.Tray(self, self.on_tray_hide, self.on_tray_show)
             self.loop.create_task(self.watch_second_copy())
         self.loop.create_task(self.reminder_loop())
+        self.loop.create_task(self.watch_day())
+        self.play_streak()  # (a task checked off on the widget started today's)
         self.loop.call_later(1.0, self.update_notifications)
         if self.account.signed_in:
             self.loop.create_task(self.sync_at_start())
@@ -219,11 +221,13 @@ class BuffUrLife(toga.App):
             return
         changed = [x for x in self.store.tasks
                    if x.id in toggles and x.done != bool(toggles[x.id])]
-        for task in changed:
+        # (the widget shows each day's own tasks: one checked off yesterday counts for then)
+        for task in sorted(changed, key=lambda x: x.day or ""):
+            day = min(date.fromisoformat(task.day), self.today) if task.day else None
             if built:
-                self.toggle_task(task)
+                self.toggle_task(task, credit_day=day)
             else:
-                self.mark_task(task)
+                self.mark_task(task, credit_day=day)
         if changed and not built:
             self.store.save()
 
@@ -799,6 +803,7 @@ class BuffUrLife(toga.App):
             self.slide_task = asyncio.ensure_future(self.slide(start, target))
         else:
             self.stop_slide()  # no animation: just show the page
+            self.play_streak()
 
     # 換頁的滑動動畫：把軌道從舊頁的位置推到新頁的位置。
     SLIDE_TIME = 0.3  # s
@@ -830,6 +835,7 @@ class BuffUrLife(toga.App):
                 winmm.timeEndPeriod(1)
         self.slide_task = None
         self.stop_slide()
+        self.play_streak()
 
     def stop_slide(self, snap=True):
         """End a running slide right away and (snap=True) put the track on the current page."""
@@ -1108,7 +1114,7 @@ class BuffUrLife(toga.App):
         s = self.store.settings
         page = self.page_box()
         page.style.gap = 10
-        self.date_pill = Pill(self.t, fmt_header(self.today), height=50, size=17)
+        self.date_pill = Pill(self.t, fmt_header(self.today), height=50, size=17, min_size=9)
         self.date_pill.canvas.style.flex = 1
         self.streak_badge = StreakBadge(self.t)
         gear = IconCircle(self.t, "icons/settings.png", 50, lambda w: self.open_settings())
@@ -1144,13 +1150,13 @@ class BuffUrLife(toga.App):
         flex = [x for x in items if x.kind == "flex"]
         done = sum(x.done for x in flex)
         self.date_pill.set_text(fmt_header(self.today))
-        self.streak_badge.set_status(self.current_streak(), self.today_checked_in())
+        self.refresh_streak()
         msg = self.store.pet_message
         if msg.get("day") == self.today.isoformat() and msg.get("text"):
             line = msg["text"]
         else:
             line = pet.status(self.species, len(flex), done, self.mood)
-        all_done = bool(items) and all(x.done for x in items)
+        all_done = bool(items) and all(x.is_done(self.today) for x in items)
         state = "complete" if all_done else (
             "sleepy" if self.mood == "tired" else "normal"
         )
@@ -1176,27 +1182,42 @@ class BuffUrLife(toga.App):
                 box.add(self.label(empty, 12, color=self.t["sub"], align=CENTER, margin_top=4))
             for task in tasks:
                 card = TaskCard(self.t, task, subtitle(task, self.today),
-                                on_check=self.on_home_toggle, on_open=self.open_editor)
+                                on_check=self.on_home_toggle, on_open=self.open_editor,
+                                day=self.today)
                 self.home_cards.append(card)
                 box.add(card.canvas)
 
-    def current_streak(self):
-        today = self.today
+    streak_due = False  # a +1 whose animation waits until 主頁 is showing
 
-        def checked(day):
-            return any(t.kind == "flex" and t.done and t.day == day.isoformat()
-                       for t in self.store.tasks)
+    def refresh_streak(self):
+        """The flame at the top left: 連續天數 (see streak.py)."""
+        data, tasks = self.store.streak, self.store.tasks
+        streak.settle(data, tasks, self.today)
+        if data.get("day") == self.today.isoformat():
+            if self.streak_badge.animation_task is not None:
+                return  # the animation ends with the new number
+            if self.streak_due:
+                self.streak_badge.set_status(data["before"][0], False)
+                return
+        self.streak_badge.set_status(data.get("count", 0), streak.lit(data, tasks, self.today))
 
-        day = today if checked(today) else today - timedelta(days=1)
-        count = 0
-        while checked(day):
-            count += 1
-            day -= timedelta(days=1)
-        return count
+    def play_streak(self):
+        """Light the flame for today's +1, once 主頁 is showing."""
+        if self.streak_due and self.page == HOME and getattr(self, "slide_task", None) is None:
+            self.streak_due = False
+            self.streak_badge.animate_checkin(self.store.streak["count"])
 
-    def today_checked_in(self):
-        return any(t.kind == "flex" and t.done and t.day == self.today.isoformat()
-                   for t in self.store.tasks)
+    async def watch_day(self):
+        """The app stays open past midnight (Windows' tray): show the new day."""
+        shown = self.today
+        while True:
+            await asyncio.sleep(20)
+            if self.today != shown:
+                shown = self.today
+                try:
+                    self.refresh_home()
+                except Exception:  # try again tomorrow
+                    traceback.print_exc()
 
     def on_pat(self):
         self.store.affection += 1
@@ -1205,35 +1226,43 @@ class BuffUrLife(toga.App):
             pet.pat_line(self.species), self.home_pet_message, self.home_pet_state
         )
 
-    def on_toggle(self, task):
-        if task.kind == "fixed":
-            self.toggle_task(task)
-            return
-        self.toggle_task(task)
+    def on_toggle(self, task, day=None):
+        self.toggle_task(task, day)
 
     def on_home_toggle(self, task):
-        self.toggle_task(task)
+        self.toggle_task(task, self.today)
 
-    def mark_task(self, task):
-        """Check a task off (or un-check it): the data only."""
-        task.done = not task.done
-        if task.done:
+    def mark_task(self, task, day=None, credit_day=None):
+        """Check a task or event off (or un-check it): the data only.
+        day: the date it was tapped on (weekly events have a check mark for each).
+        credit_day: the day whose streak a finished task counts for (today)."""
+        done = not task.is_done(day)
+        if task.kind == "flex":
+            data, credit_day = self.store.streak, credit_day or self.today
+            if not done:
+                if streak.take_back(data, credit_day, task.id):
+                    self.streak_due = False
+                    if getattr(self, "streak_badge", None) is not None:  # (stop its animation)
+                        self.streak_badge.set_status(data["count"], False)
+            elif streak.credit(data, self.store.tasks, credit_day, task.id):
+                self.streak_due = credit_day == self.today
+        task.set_done(done, day)
+        if done:
             self.store.affection += 1
-            left = sum(1 for x in self.today_items() if not x.done)
-            if left == 0:
+            items = self.today_items()
+            is_todays = task in items and (not task.weekly or day == self.today)
+            if is_todays and all(x.is_done(self.today) for x in items):
                 self.store.pet_message = {
                     "day": self.today.isoformat(),
                     "text": f"今天的任務全部完成！\n{pet.sound(self.species)}"
                             f"～你超棒！",
                 }
 
-    def toggle_task(self, task):
-        was_checked_in = self.today_checked_in()
-        self.mark_task(task)
+    def toggle_task(self, task, day=None, credit_day=None):
+        self.mark_task(task, day, credit_day)
         self.store.save()
         self.refresh_home(rebuild_cards=False)
-        if not was_checked_in and self.today_checked_in():
-            self.streak_badge.animate_checkin()
+        self.play_streak()
         if self.schedule_tab == 0:
             if task.kind == "flex" and not task.day:
                 self.refresh_week_unscheduled()
@@ -2329,7 +2358,8 @@ class BuffUrLife(toga.App):
             self.avatar_view.redraw()
 
     def on_clear_done(self, widget):
-        self.store.tasks = [x for x in self.store.tasks if not x.done]
+        # (a weekly event goes on: checking off one week doesn't finish it)
+        self.store.tasks = [x for x in self.store.tasks if x.weekly or not x.done]
         self.store.save()
         self.refresh()
 

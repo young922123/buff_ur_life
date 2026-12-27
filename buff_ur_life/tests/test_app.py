@@ -2,10 +2,10 @@
 
 import asyncio
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
-from buff_ur_life import assets
+from buff_ur_life import assets, streak
 from buff_ur_life.ai import PLAN_SCHEMA, apply_plan, build_request, relevant_tasks
 from buff_ur_life.app import BuffUrLife
 from buff_ur_life.calendar_view import MonthView
@@ -348,6 +348,105 @@ def test_android_widget_data_and_toggles(monkeypatch):
     saves = []
     app = BuffUrLife.__new__(BuffUrLife)
     app.store = SimpleNamespace(settings=dict(DEFAULT_SETTINGS), tasks=tasks, affection=0,
-                                pet_message={}, save=lambda: saves.append(1))
+                                pet_message={}, streak={}, save=lambda: saves.append(1))
     app.take_widget_toggles(built=False)
     assert (tasks[0].done, tasks[1].done, app.store.affection, len(saves)) == (True, False, 1, 1)
+    assert (app.store.streak["count"], app.store.streak["day"]) == (1, TODAY.isoformat())  # counted for its own day
+
+
+def test_streak_counts_once_a_day_and_ends_on_a_missed_day():
+    def day(n):
+        return date(2026, 12, n)
+
+    a, b = Task("a", day="2026-12-01"), Task("b", day="2026-12-01")
+    tasks, s = [a, b, Task("上課", kind="fixed", day="2026-12-01")], {}
+    assert not streak.lit(s, tasks, day(1))  # nothing finished yet: gray
+    assert streak.credit(s, tasks, day(1), "a")
+    a.done = True
+    assert s["count"] == 1 and streak.lit(s, tasks, day(1))
+    assert not streak.credit(s, tasks, day(1), "b")  # at most one a day
+    b.done = True
+
+    streak.settle(s, tasks, day(4))  # the 2nd and 3rd had no tasks: they don't end it
+    assert s["count"] == 1 and streak.lit(s, tasks, day(4))  # nor does the 4th
+    c = Task("c", day="2026-12-04")
+    tasks.append(c)
+    assert not streak.lit(s, tasks, day(4))
+    assert streak.credit(s, tasks, day(4), "c") and s["count"] == 2
+    c.done = True
+
+    tasks.append(Task("missed", day="2026-12-05"))
+    streak.settle(s, tasks, day(5))
+    assert s["count"] == 2  # the 5th isn't over yet
+    streak.settle(s, tasks, day(6))
+    assert s["count"] == 0
+    assert streak.credit(s, tasks, day(6), "d") and s["count"] == 1  # and it starts again
+
+
+def test_unchecking_takes_the_streak_back():
+    yesterday, today = date(2026, 12, 4), date(2026, 12, 5)
+    s = {"count": 3, "day": yesterday.isoformat(), "by": ["old"], "before": [2, "2026-12-03"]}
+    assert not streak.take_back(s, today, "old")  # yesterday's stays earned
+    assert streak.credit(s, [], today, "a") and not streak.credit(s, [], today, "b")
+    assert not streak.take_back(s, today, "a")  # b still earns it
+    assert s["count"] == 4
+    assert streak.take_back(s, today, "b")
+    assert (s["count"], s["day"]) == (3, yesterday.isoformat())
+    assert streak.credit(s, [], today, "a") and s["count"] == 4  # and it can be earned again
+
+
+def test_streak_is_saved_and_backed_up(tmp_path):
+    store = Store(tmp_path / "data.json")
+    store.streak = {"count": 3, "day": "2026-12-05"}
+    store.save()
+    again = Store(store.path)
+    assert again.streak == store.streak == again.cloud_data()["streak"]
+    again.restore_cloud_data({})  # a backup from before streaks
+    assert again.streak == {}
+
+
+def test_streak_is_worked_out_from_tasks_for_older_data():
+    def task(n, done):
+        return Task(str(n), day=f"2026-12-{n:02d}", done=done, id=str(n))
+
+    tasks = [task(1, True), task(2, False), task(3, True), task(5, True), task(6, False)]
+    s = {}
+    streak.settle(s, tasks, date(2026, 12, 6))  # the 2nd was missed, the 4th had no tasks
+    assert (s["count"], s["day"]) == (2, "2026-12-05")
+    assert streak.credit(s, tasks, date(2026, 12, 6), "6") and s["count"] == 3
+    tasks.clear()  # 清除已完成 doesn't touch it
+    streak.settle(s, tasks, date(2026, 12, 7))
+    assert s["count"] == 3 and streak.lit(s, tasks, date(2026, 12, 7))
+
+
+def toggling_app(tasks):
+    app = BuffUrLife.__new__(BuffUrLife)
+    app.store = SimpleNamespace(settings=dict(DEFAULT_SETTINGS), tasks=tasks, affection=0,
+                                pet_message={}, streak={})
+    return app
+
+
+def test_weekly_events_are_checked_off_one_week_at_a_time():
+    today = date.today()
+    lesson = Task("上課", kind="fixed", day=(today - timedelta(days=7)).isoformat(), weekly=True)
+    app = toggling_app([lesson])
+    app.mark_task(lesson, today)
+    assert lesson.is_done(today)
+    assert not lesson.is_done(today - timedelta(days=7))
+    assert not lesson.is_done(today + timedelta(days=7))
+    assert app.store.streak == {}  # events don't count for the streak
+    assert Task.from_dict(lesson.to_dict()).is_done(today)  # saved
+    app.mark_task(lesson, today)
+    assert not lesson.is_done(today)
+
+
+def test_all_done_message_needs_one_of_todays_items():
+    today = date.today()
+    later = Task("later", day=(today + timedelta(days=1)).isoformat())
+    now = Task("now", day=today.isoformat())
+    app = toggling_app([later])
+    app.mark_task(later, today + timedelta(days=1))
+    assert app.store.pet_message == {}
+    app.store.tasks.append(now)
+    app.mark_task(now, today)
+    assert app.store.pet_message["day"] == today.isoformat()

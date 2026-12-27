@@ -110,8 +110,8 @@ class MonthView(Drawn):
                     if self.color_of is not None:
                         color = self.color_of(task)
                     else:
-                        color = t["check"] if task.done else chip_color(t, task)
-                    chips.append((("✓" if task.done else "") + task.title, color, task))
+                        color = t["check"] if task.is_done(d) else chip_color(t, task)
+                    chips.append((("✓" if task.is_done(d) else "") + task.title, color, task))
                 room = int((rh - 36) // (self.CHIP + 3))
                 if len(chips) > room > 0:
                     chips = chips[:room - 1] + [
@@ -177,14 +177,14 @@ class DayBlock(Drawn):
         cf = font(11)
         for task in ([] if self.detail else self.fixed):
             text = f"{task.time} {task.title}" if task.time else task.title
-            if task.done:
+            if task.is_done(self.day):
                 text = f"✓ {text}"
             cw = p.width(text, cf) + 24
             if x + cw > right_edge:
                 p.text(f"+{len(self.fixed) - self.fixed.index(task)}", x, self.HEAD / 2,
                        t["sub"], cf)
                 break
-            fill = t["check"] if task.done else chip_color(t, task)
+            fill = t["check"] if task.is_done(self.day) else chip_color(t, task)
             p.rect(x, self.HEAD / 2 - 14, cw, 28, fill, 14)
             p.text(text, x + 12, self.HEAD / 2, t["title"] if not t.get("dark") else "#2E3250",
                    cf)
@@ -193,17 +193,18 @@ class DayBlock(Drawn):
 
         y = self.HEAD
         for task in self.rows:
+            done = task.is_done(self.day)
             bx, bw, bh = 6, w - 12, self.ROW - 8
             fill = "#FFFFFF" if not t.get("dark") else t["card"]
             edge = "#CFCFCF" if not t.get("dark") else t["card"]
             strip = chip_color(t, task) if task.kind == "fixed" else themes.dot(t, task)
-            if task.done:  # finished rows turn a shade darker
+            if done:  # finished rows turn a shade darker
                 fill, edge, strip = darken(fill), darken(edge), darken(strip, 0.25)
             p.rect(bx, y, bw, bh, fill)
             p.outline(bx, y, bw, bh, edge, 0)
             p.rect(bx, y, 10, bh, strip)
             ink = t["title"] if t.get("dark") else "#111111"
-            color = t["sub"] if task.done else ink
+            color = t["sub"] if done else ink
             if task.kind == "fixed":  # an event: when it is, not how long it takes
                 right = f"{task.time} · 行程" if task.time else "整天 · 行程"
             else:
@@ -216,11 +217,11 @@ class DayBlock(Drawn):
             ty = y + bh / 2 - (len(lines) - 1) * 8
             for line in lines:
                 p.text(line, bx + 26, ty, color, tf)
-                if task.done:  # dark strike-through bar over the dimmed title
+                if done:  # dark strike-through bar over the dimmed title
                     p.line(bx + 26, ty + 1, bx + 26 + p.width(line, tf), ty + 1, ink, 1.5)
                 ty += 16
             p.text(right, bx + bw - 34 - rw, y + bh / 2, t["sub"], rf)
-            if task.done:
+            if done:
                 p.circle(bx + bw - 16, y + bh / 2, 8, t["accent"])
                 p.check(bx + bw - 16, y + bh / 2, 8, t["accent_text"])
             else:
@@ -238,6 +239,8 @@ class DayBlock(Drawn):
             if x0 <= x <= x1 and y0 <= y <= y1:
                 if task is None:
                     self.on_add(self.day)
+                elif is_check:
+                    self.on_toggle(task, self.day)
                 else:
-                    (self.on_toggle if is_check else self.on_open)(task)
+                    self.on_open(task)
                 return

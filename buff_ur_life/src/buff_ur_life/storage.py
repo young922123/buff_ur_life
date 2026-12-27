@@ -41,6 +41,7 @@ class Store:
         self.moods = {}  # ISO date -> "good" / "normal" / "tired"
         self.jar = []  # 好情緒罐罐：[{"day": ISO date, "text": ...}]
         self.pet_message = {}  # 最近一次 AI 排程時寵物說的話 {"day": ..., "text": ...}
+        self.streak = {}  # 連續天數 {"count": ..., "day": 最後一次 +1 的日期}（streak.py）
         self.load()
 
     def load(self):
@@ -59,6 +60,7 @@ class Store:
         self.moods = data.get("moods", {})
         self.jar = data.get("jar", [])
         self.pet_message = data.get("pet_message", {})
+        self.streak = data.get("streak", {})
 
     on_save = None  # called after every save (the app uses it for the cloud backup)
 
@@ -70,6 +72,7 @@ class Store:
             "moods": self.moods,
             "jar": self.jar,
             "pet_message": self.pet_message,
+            "streak": self.streak,
         }
 
     def save(self):
@@ -99,6 +102,7 @@ class Store:
         self.moods = data.get("moods", {})
         self.jar = data.get("jar", [])
         self.pet_message = data.get("pet_message", {})
+        self.streak = data.get("streak", {})
 
     def clear_data(self):
         """Start empty (a new account on a device whose data belongs to another one)."""
